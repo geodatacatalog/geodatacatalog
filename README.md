@@ -145,7 +145,8 @@ logging.basicConfig(level=logging.INFO)
 
 # 1. Load the catalog and inspect available layers
 catalog = load_catalog("catalog.yml")
-catalog.info()                       # DataFrame: layer_id · provider · type · kind · url
+catalog.info()                       # DataFrame indexed by layer_id (.loc works)
+catalog.info(layer="sa:Sage_FXX")    # one layer, by id or provider identifier
 
 # 2. Describe what you want — once, for every provider
 aoi = gpd.read_file("my_area.geojson")
@@ -531,7 +532,7 @@ Walkthrough notebook: [examples/explore_sources.ipynb](examples/explore_sources.
 
 ## Caching
 
-Every fetch is cached on disk (`diskcache`, SQLite index; rasters stored as GeoTIFF). The key hashes `layer_id + bbox + crs + resolution + datetime + bands + cloud_cover + filters + zoom`.
+Every fetch is cached on disk (`diskcache`, SQLite index; rasters stored as GeoTIFF). The key hashes `layer_id + bbox + crs + resolution + datetime + bands + cloud_cover + max_features + sort_by + zoom`.
 
 ```python
 catalog = load_catalog("catalog.yml",

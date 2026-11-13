@@ -4,7 +4,7 @@
 > [`geodatacatalog/explorer/sources.yml`](geodatacatalog/explorer/sources.yml);
 > regenerate with `geodatacatalog check` (probes every service) or `geodatacatalog md`.
 >
-> 159 sources · last check: 2026-10-28 · search them with
+> 160 sources · last check: 2026-11-13 · search them with
 > `geodatacatalog search "forêt"` (FR/EN) and turn them into a config with
 > `geodatacatalog add <source> <layer> -o catalog.yml`.
 
@@ -667,10 +667,17 @@ Status: ✅ reachable & fetch confirmed · 🟡 reachable, fetch not confirmed (
 
   </details>
 - **[SANDRE Eau France (géo)](https://services.sandre.eaufrance.fr/geo/sandre)** (`sandre`) ![WFS](https://img.shields.io/badge/WFS-green) 🇫🇷 ✅ · ![water](https://img.shields.io/badge/water-dodgerblue)
-  France's BD Topage water bodies and watercourses reference network (SANDRE).
+  BD Topage (watercourses, water bodies) + SAGE perimeters and topographic catchments (SANDRE).
   <details><summary>Détails</summary>
 
-  BD Topage — water bodies, watercourses
+  BD Topage — water bodies, watercourses. Also carries the named SAGE perimeters (sa:Sage_FXX, bassins versants nommés, e.g. SAGE de la Lys = SAGE01004, filter on NomZone) and the topographic catchment polygons (sa:BassinVersantTopographique_FXX_Topage20xx, bassins versants / watersheds, no name field — select by point/outlet). This endpoint exposes 678 layers — always use `geodatacatalog layers sandre --grep <mot>` (the default listing is truncated to 50).
+
+  </details>
+- **[SANDRE SAGE — bassins versants nommés (PRIORITÉ)](https://services.sandre.eaufrance.fr/geo/zpl)** (`sandre_zpl`) ![WFS](https://img.shields.io/badge/WFS-green) 🇫🇷 ✅ · ![water](https://img.shields.io/badge/water-dodgerblue)
+  PRIORITÉ — bassins versants nommés (périmètres SAGE, sa:Sage_FXX).
+  <details><summary>Détails</summary>
+
+  À utiliser EN PRIORITÉ pour toute demande d'AOI « bassin versant de X » quand le bassin porte un nom (Lys, Canche, Yser, Scarpe, Sensée...). La couche sa:Sage_FXX contient les périmètres officiels des SAGE, déjà dissous et nommés : filtrer sur NomZone (ex. Lys = SAGE01004, Canche = SAGE01003). C'est le périmètre de référence ; ne pas reconstruire le bassin en unissant des sous-bassins topographiques. Le service sert aussi les Contrats de milieu (sa:ContratMilieu).
 
   </details>
 - **[SANDRE masses d'eau](https://services.sandre.eaufrance.fr/geo/mdo)** (`sandre_mdo`) ![WFS](https://img.shields.io/badge/WFS-green) 🇫🇷 ✅ · ![water](https://img.shields.io/badge/water-dodgerblue)
@@ -703,13 +710,11 @@ Status: ✅ reachable & fetch confirmed · 🟡 reachable, fetch not confirmed (
   Fetch test: ⏭ registry: portal/download dataset, no live layer API (e.g. GeoParquet via CLI); see Status for reachability
 
   </details>
-- **[WRI Aqueduct 4.0 (risque eau par bassin)](https://livingatlas.esri.in/server/rest/services/Aqueduct_Water_Risk/FeatureServer)** (`wri_aqueduct`) ![REST](https://img.shields.io/badge/REST-orange) 🌐 🟡 · ![water](https://img.shields.io/badge/water-dodgerblue) ![hazards](https://img.shields.io/badge/hazards-red) ![climate](https://img.shields.io/badge/climate-orange)
-  Water-risk indicators (stress, drought, flood) per river sub-basin worldwide (WRI Aqueduct).
+- **[WRI Aqueduct 4.0 (risque eau par bassin)](https://services.arcgis.com/P3ePLMYs2RVChkJx/arcgis/rest/services/Aqueduct_Water_Risk/FeatureServer)** (`wri_aqueduct`) ![REST](https://img.shields.io/badge/REST-orange) 🌐 ✅ · ![water](https://img.shields.io/badge/water-dodgerblue) ![hazards](https://img.shields.io/badge/hazards-red) ![climate](https://img.shields.io/badge/climate-orange)
+  Global watershed / river-basin polygons (HydroBASINS) with water-risk indicators per sub-basin (WRI Aqueduct).
   <details><summary>Détails</summary>
 
-  WRI Aqueduct 4.0 water-risk indicators (baseline water stress, drought risk, riverine/coastal flood risk...) per HydroBASINS sub-basin, served as an ArcGIS FeatureServer (f=geojson).
-
-  Fetch test: ∅ 0 feature(s)
+  Global river-basin / watershed polygons (HydroBASINS sub-basins) carrying WRI Aqueduct 4.0 water-risk indicators (baseline water stress, drought risk, riverine/coastal flood risk...) per sub-basin, served as an ArcGIS FeatureServer (f=geojson). Useful worldwide for « bassin versant / watershed / cuenca » AOIs — no basin-name field, so select the polygon containing a point or covering the bbox.
 
   </details>
 

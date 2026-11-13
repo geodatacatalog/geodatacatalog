@@ -713,8 +713,11 @@
   auth: none
   test:
     layer: sa:CoursEau_FXX_Topage2025
-  notes: BD Topage — water bodies, watercourses
-  summary: France's BD Topage water bodies and watercourses reference network (SANDRE).
+  notes: BD Topage — water bodies, watercourses. Also carries the named SAGE perimeters (sa:Sage_FXX, bassins versants
+    nommés, e.g. SAGE de la Lys = SAGE01004, filter on NomZone) and the topographic catchment polygons (sa:BassinVersantTopographique_FXX_Topage20xx,
+    bassins versants / watersheds, no name field — select by point/outlet). This endpoint exposes 678 layers — always
+    use `geodatacatalog layers sandre --grep <mot>` (the default listing is truncated to 50).
+  summary: BD Topage (watercourses, water bodies) + SAGE perimeters and topographic catchments (SANDRE).
   status:
     state: ok
     latency_ms: 1063
@@ -726,6 +729,36 @@
     layer: sa:CoursEau_FXX_Topage2025
     checked_at: '2026-08-08'
     count: 30
+- id: sandre_zpl
+  name: SANDRE SAGE — bassins versants nommés (PRIORITÉ)
+  type: wfs
+  endpoint: https://services.sandre.eaufrance.fr/geo/zpl
+  provider: SANDRE / OFB
+  coverage: france
+  themes:
+  - water
+  auth: none
+  test:
+    layer: sa:Sage_FXX
+  notes: 'À utiliser EN PRIORITÉ pour toute demande d''AOI « bassin versant de X » quand le bassin porte un nom
+    (Lys, Canche, Yser, Scarpe, Sensée...). La couche sa:Sage_FXX contient les périmètres officiels des SAGE, déjà
+    dissous et nommés : filtrer sur NomZone (ex. Lys = SAGE01004, Canche = SAGE01003). C''est le périmètre de référence
+    ; ne pas reconstruire le bassin en unissant des sous-bassins topographiques. Le service sert aussi les Contrats
+    de milieu (sa:ContratMilieu).
+
+    '
+  summary: PRIORITÉ — bassins versants nommés (périmètres SAGE, sa:Sage_FXX).
+  status:
+    state: ok
+    latency_ms: 149
+    checked_at: '2026-11-12'
+    detail: GetCapabilities OK
+  fetch:
+    state: ok
+    detail: 2 feature(s)
+    layer: sa:Sage_FXX
+    checked_at: '2026-11-12'
+    count: 2
 - id: sandre_mdo
   name: SANDRE masses d'eau
   type: wfs
@@ -2646,7 +2679,9 @@
     — productType is ANY OSM tag filter: a key (highway), a key=value (amenity=restaurant), or several separated
     by , / | (any-of, e.g. amenity=school,amenity=university). A tag filter alone matches EVERY feature with that
     tag in the AOI — append ;name=<text> to match a SINGLE named feature instead (e.g. waterway=river;name=Nile).
-    Query per AOI/region (a planet-wide request times out). See the OSM wiki Map Features for every available key/value.'
+    Query per AOI/region (a planet-wide request times out). See the OSM wiki Map Features for every available key/value.
+    Public instances are often saturated: the plugin fails over across api_endpoints / the built-in mirrors
+    (kumi, private.coffee, osm.ch) and remembers the one that answered (endpoint_ttl).'
   summary: Query any OpenStreetMap tag/feature worldwide via Overpass QL.
   status:
     state: ok
@@ -4042,7 +4077,7 @@
 - id: wri_aqueduct
   name: WRI Aqueduct 4.0 (risque eau par bassin)
   type: rest
-  endpoint: https://livingatlas.esri.in/server/rest/services/Aqueduct_Water_Risk/FeatureServer
+  endpoint: https://services.arcgis.com/P3ePLMYs2RVChkJx/arcgis/rest/services/Aqueduct_Water_Risk/FeatureServer
   provider: World Resources Institute (hébergement Esri Living Atlas)
   coverage: global
   themes:
@@ -4051,14 +4086,13 @@
   - climate
   auth: none
   test:
-    url: https://livingatlas.esri.in/server/rest/services/Aqueduct_Water_Risk/FeatureServer/1?f=json
+    url: https://services.arcgis.com/P3ePLMYs2RVChkJx/arcgis/rest/services/Aqueduct_Water_Risk/FeatureServer/1?f=json
   layers:
   - id: 1/query
     title: Baseline annual water risk (water stress, drought risk, flood risk per sub-basin)
   - id: 2/query
     title: Baseline monthly water risk
   catalog:
-    api_endpoint: https://livingatlas.esri.in/server/rest/services/Aqueduct_Water_Risk/FeatureServer/1/query
     bboxParams:
       geometry: '{minx},{miny},{maxx},{maxy}'
     params:
@@ -4067,26 +4101,29 @@
       f: geojson
       geometryType: esriGeometryEnvelope
       inSR: '4326'
+      outSR: '4326'
       spatialRel: esriSpatialRelIntersects
     paginate:
       offset_param: resultOffset
       limit_param: resultRecordCount
-      page_size: 1000
+      page_size: 750
       max_records: 5000
-  notes: WRI Aqueduct 4.0 water-risk indicators (baseline water stress, drought risk, riverine/coastal flood risk...)
-    per HydroBASINS sub-basin, served as an ArcGIS FeatureServer (f=geojson).
-  summary: Water-risk indicators (stress, drought, flood) per river sub-basin worldwide (WRI Aqueduct).
+  notes: Global river-basin / watershed polygons (HydroBASINS sub-basins) carrying WRI Aqueduct 4.0
+    water-risk indicators (baseline water stress, drought risk, riverine/coastal flood risk...) per sub-basin,
+    served as an ArcGIS FeatureServer (f=geojson). Useful worldwide for « bassin versant / watershed / cuenca »
+    AOIs — no basin-name field, so select the polygon containing a point or covering the bbox.
+  summary: Global watershed / river-basin polygons (HydroBASINS) with water-risk indicators per sub-basin (WRI Aqueduct).
   status:
     state: ok
-    latency_ms: 11776
-    checked_at: '2026-08-08'
+    latency_ms: 138
+    checked_at: '2026-11-13'
     detail: HTTP 200
   fetch:
-    state: empty
-    detail: 0 feature(s)
+    state: ok
+    detail: 1 feature(s)
     layer: 1/query
-    checked_at: '2026-08-08'
-    count: 0
+    checked_at: '2026-11-13'
+    count: 1
 - id: imf_portwatch
   name: IMF PortWatch (trafic portuaire & perturbations)
   type: rest
