@@ -28,6 +28,33 @@ def _sources_md_path(registry_path: Path) -> Path:
     return candidate if candidate.parent.joinpath("pyproject.toml").exists() else Path("SOURCES.md")
 
 
+#: Fallback extent (EPSG:4326) used by `fetch`/`preview` when no --bbox/--aoi is given.
+_DEFAULT_PREVIEW_BBOX = "1.40,43.55,1.50,43.65"   # Toulouse
+
+
+def _join_option_values(argv: list[str]) -> list[str]:
+    """Rewrite ``--bbox -1.9,40.7,-1.1,41.25`` as ``--bbox=-1.9,40.7,-1.1,41.25``.
+
+    argparse only accepts a value starting with ``-`` when it looks like a bare
+    negative number (``^-\\d+$`` or ``^-\\d*\\.\\d+$``). A bbox with west/south
+    coordinates contains commas, so argparse mistakes it for an option and
+    fails with "expected one argument". Joining it with ``=`` makes the value
+    unambiguously part of the option.
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if (arg == "--bbox" and i + 1 < len(argv)
+                and argv[i + 1].startswith("-") and "," in argv[i + 1]):
+            out.append(f"--bbox={argv[i + 1]}")
+            i += 2
+        else:
+            out.append(arg)
+            i += 1
+    return out
+
+
 def _print_table(rows: list[dict], columns: list[str]) -> None:
     if not rows:
         print("(no result)")
@@ -47,6 +74,8 @@ def _state(src) -> str:
 # ---------------------------------------------------------------------------
 
 def cmd_search(args) -> int:
+    from collections import Counter
+
     from .search import search_sources
 
     sources = load_registry(args.registry)
@@ -60,7 +89,14 @@ def cmd_search(args) -> int:
         "notes": (s.notes or s.name)[:60],
     } for s, _score in results[: args.limit]]
     _print_table(rows, ["id", "type", "coverage", "status", "themes", "notes"])
-    print(f"\nNext: geodatacatalog show <id>   (details + how to access)"
+    # Coverage facet: makes it obvious when the only global candidate sits among
+    # many national ones (scope fit matters more than raw rank).
+    cov = Counter(s.coverage for s, _ in results)
+    print("\ncoverage: " + " · ".join(f"{k} {n}" for k, n in cov.most_common())
+          + f"   ({len(results)} match(es)"
+          + ("; filtered by --coverage)" if args.coverage else
+             "; use --coverage <scope> to narrow, it always keeps global)")
+          + "\nNext: geodatacatalog show <id>   (details + how to access)"
           f"   ·   geodatacatalog layers <id>   ·   geodatacatalog add <id> <layer> -o catalog.yml")
     return 0
 
@@ -203,7 +239,7 @@ def cmd_add(args) -> int:
         src = get_source(sources, args.source)
         block = to_catalog_provider(src, args.layers, resolve_descriptions=True)
     if args.output:
-        merge_into_catalog(block, args.output)
+        merge_into_catalog(block, args.output, update=args.update)
         print(f"{args.output} updated — try: load_catalog('{args.output}')")
     else:
         import yaml
@@ -239,13 +275,13 @@ def cmd_discover(args) -> int:
         print(f"• {r['title'][:78]}  [{r['type']}]")
         services = [u for u in r["urls"] if u["service"]]
         for u in services[:3]:
-            print(f"    {(u['kind'] or '?')[:32]} → {u['url'][:80]}")
+            print(f"    {(u['kind'] or '?')[:32]} → {u['url']}")
         if not services:
             # dataset-list records (e.g. `gee`): the id is the handle, not a URL
             if r["identifier"]:
                 print(f"    id → {r['identifier']}")
             if r.get("page"):
-                print(f"    doc → {r['page'][:90]}")
+                print(f"    doc → {r['page']}")
     if src.discover.get("dataset_list"):
         print("\nUse the dataset id with the source's own client library "
               "(e.g. ee.ImageCollection(id) for `gee`).")
@@ -272,7 +308,11 @@ def cmd_info(args) -> int:
     if df.empty:
         print("no matching layer")
         return 1
-    print(df.to_string(index=False))
+    shown = df.drop(columns=["description"]) if "description" in df.columns else df
+    print(shown.reset_index(drop=True).to_string(index=False))
+    if len(df) == 1 and "description" in df.columns and df.iloc[0]["description"]:
+        full = catalog.layers[df.index[0]].description
+        print(f"\ndescription: {full}")
     print(f"\n{len(df)} layer(s). Fetch with: "
           f"geodatacatalog fetch {args.catalog} -l <layer_id> --bbox ...")
     return 0
@@ -287,6 +327,11 @@ def cmd_fetch(args) -> int:
         request = GeoRequest(aoi_gdf=gpd.read_file(args.aoi), datetime=args.datetime,
                              crs=args.crs, resolution=args.resolution)
     else:
+        if args.bbox is None:
+            print("warning: no --bbox/--aoi given — using the Toulouse test bbox "
+                  "(1.40,43.55,1.50,43.65). Pass --bbox/--aoi to target your area.",
+                  file=sys.stderr)
+            args.bbox = _DEFAULT_PREVIEW_BBOX
         bbox = tuple(float(x) for x in args.bbox.split(","))
         request = GeoRequest(bbox=bbox, datetime=args.datetime,
                              crs=args.crs, resolution=args.resolution)
@@ -294,7 +339,11 @@ def cmd_fetch(args) -> int:
     targets = args.layer or list(catalog.layers)
     log.info(f"Fetching {len(targets)} layer(s) over bbox={request.bbox} "
              f"datetime={request.datetime} — this can take a while for wide WFS extents...")
-    results = catalog.fetch(request, layers=args.layer or None, no_cache=args.no_cache)
+    try:
+        results = catalog.fetch(request, layers=args.layer or None, no_cache=args.no_cache)
+    except ValueError as exc:      # unknown/ambiguous layer id
+        print(exc, file=sys.stderr)
+        return 1
     print(results)
 
     if args.output:
@@ -389,6 +438,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--type", help="service type for an ad-hoc service (WFS|WMS|WMTS|WCS|STAC|REST)")
     p.add_argument("--endpoint", help="service URL for an ad-hoc service (e.g. found via `discover`)")
     p.add_argument("--auth", default="none", choices=["none", "api_key", "oauth"])
+    p.add_argument("--update", action="store_true",
+                   help="refresh an already-present provider: replace its search config "
+                        "and overwrite the products being added (default: additive merge)")
     p.add_argument("-o", "--output", help="catalog.yml to create/merge (default: print)")
     p.set_defaults(func=cmd_add)
 
@@ -416,8 +468,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("fetch", help="fetch layers from a catalog.yml and export them")
     _catalog_opts(p)
     p.add_argument("-l", "--layer", action="append", help="layer id to fetch (repeatable; default all)")
-    p.add_argument("--bbox", default="1.40,43.55,1.50,43.65",
-                   help="minx,miny,maxx,maxy in EPSG:4326 (default: Toulouse)")
+    p.add_argument("--bbox", default=None,
+                   help="minx,miny,maxx,maxy in EPSG:4326 (warning + Toulouse fallback if omitted)")
     p.add_argument("--aoi", help="vector file (geojson/gpkg); overrides --bbox and enables clipping")
     p.add_argument("--datetime", default=None, help='e.g. "2024-06-01/2024-08-31"')
     p.add_argument("--crs", default="EPSG:3857")
@@ -448,7 +500,8 @@ def _enable_http_debug() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    args = build_parser().parse_args(_join_option_values(argv))
     # Long-running commands log their progress at INFO so the user sees activity.
     verbose_cmds = {"check", "fetch", "preview"}
     level = (logging.DEBUG if args.debug else

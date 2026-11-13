@@ -725,12 +725,16 @@ def _to_plugin_provider(source: Source, plugin: str, layers: list[str],
 
 
 def merge_into_catalog(provider_block: dict, path: str | Path,
-                       validate: bool = True) -> Path:
+                       validate: bool = True, update: bool = False) -> Path:
     """Create ``path`` or merge the provider block into an existing catalog.yml.
 
     Existing providers/products are preserved; only missing products are added.
-    The resulting file is validated with :func:`geodatacatalog.load_catalog`
-    before being written (validation happens on a temp copy).
+    With ``update=True`` an already-present provider is refreshed instead: its
+    ``search`` block is replaced, the products being added are overwritten (other
+    products are kept), and any provider-level ``auth`` the caller did not supply
+    is left untouched. The resulting file is validated with
+    :func:`geodatacatalog.load_catalog` before being written (validation happens
+    on a temp copy).
     """
     import tempfile
 
@@ -746,8 +750,14 @@ def merge_into_catalog(provider_block: dict, path: str | Path,
         if name in cfg:
             existing = cfg[name]
             existing.setdefault("products", {})
+            if update and isinstance(block.get("search"), dict):
+                # Refresh the connection config (endpoint, params, pagination…)
+                existing["search"] = block["search"]
             for pid, product in block.get("products", {}).items():
-                existing["products"].setdefault(pid, product)
+                if update:
+                    existing["products"][pid] = product
+                else:
+                    existing["products"].setdefault(pid, product)
             # Backfill a provider-level auth block the existing entry lacks (e.g. a
             # cop_dataspace added before its S3 auth was carried over), and only ever
             # promote need_auth toward true — so re-adding a layer heals a provider

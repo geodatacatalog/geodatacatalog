@@ -17,7 +17,9 @@ THEMES: dict[str, list[str]] = {
     "soil": ["soil", "sol", "pedologie", "pedology", "argile", "clay", "sable",
              "sand", "carbone organique", "organic carbon", "humus"],
     "water": ["water", "eau", "riviere", "river", "fleuve", "hydrologie", "hydrology",
-              "hydrometrie", "nappe", "groundwater", "piezometre", "lac", "lake", "crue", "flood"],
+              "hydrometrie", "nappe", "groundwater", "piezometre", "lac", "lake", "crue", "flood",
+              "bassin versant", "bassin hydrographique", "watershed", "catchment",
+              "hydrobasins", "hydrographic basin", "cuenca", "endorheique", "endorheic"],
     "ocean": ["ocean", "mer", "sea", "marine", "marin", "bathymetrie", "bathymetry",
               "littoral", "coastal", "cote", "maree", "tide"],
     "elevation": ["elevation", "altitude", "dem", "dtm", "mnt", "mns", "terrain",
@@ -112,11 +114,17 @@ def search_sources(query: str, sources: list[Source],
             continue
         score = 0.0
         score += 10.0 * len(wanted_themes & set(src.themes))
-        haystack = _normalize(" ".join([src.id, src.name, src.notes, src.provider]))
+        haystack = _normalize(f"{src.id} {src.name} {src.notes} {src.summary} {src.provider}")
         tokens = set(haystack.replace("_", " ").replace("-", " ").split())
         score += 3.0 * sum(1 for w in words if _hits(w, tokens))
         if q and len(q) >= 5 and q in haystack:
             score += 5.0
+        # A hit in the one-line name/summary is more specific than a hit buried in
+        # the notes: it usually states what the service *is* (e.g. "global watershed
+        # polygons" vs a national service that merely mentions watersheds).
+        headline = _normalize(f"{src.id} {src.name} {src.summary}")
+        if q and len(q) >= 5 and q in headline:
+            score += 6.0
         if score <= 0:
             continue
         state = (src.status or {}).get("state")
@@ -126,7 +134,12 @@ def search_sources(query: str, sources: list[Source],
             score -= 2.0
         results.append((src, score))
 
-    return sorted(results, key=lambda t: -t[1])
+    # Ties are ordered broadest-first (global → europe → national): for a generic
+    # concept the worldwide service is the general case, and the caller narrows with
+    # `--coverage` once the AOI's scope is known. A national-specific query still
+    # wins on score, so this only breaks equal-score ranks.
+    rank = {"global": 0, "europe": 1}
+    return sorted(results, key=lambda t: (-t[1], rank.get(t[0].coverage, 2), t[0].id))
 
 
 #: search.type / registry type values that yield raster data, and raster plugins.
