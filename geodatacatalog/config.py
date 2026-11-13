@@ -38,6 +38,68 @@ _ENV_RE = re.compile(r"\$\{(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?::-(?P<default>[^}]
 #: search.type values → layer family
 _SEARCH_TYPES = {"StacSearch", "WFS", "WMS", "WCS", "WMTS", "OSMNX", "REST", "XYZ"}
 
+#: Keys accepted in a ``search:`` block (canonical snake_case spelling).
+_KNOWN_SEARCH_KEYS = {
+    "type", "api_endpoint", "need_auth", "plugin", "credentials", "free_product",
+    "bbox_params", "bbox_param", "bbox_key", "params", "data_key", "lon_field",
+    "lat_field", "geometry_field", "point_query", "paginate", "datetime_param",
+    "datetime_template", "query_param", "timeout",
+    "api_endpoints", "mirrors", "hedge_timeout", "endpoint_ttl",
+}
+
+#: Keys accepted in a ``products.<name>:`` block. A product may override most
+#: of the search-level keys, so the union of both sets is allowed there.
+_KNOWN_PRODUCT_KEYS = {
+    "product_type", "description", "static", "band_mapping", "legend",
+    "cloud_cover", "cloud_cover_aoi", "image_coverage_threshold", "timeout",
+    "format", "zoom", "version", "tile_matrix_set", "url_template", "manifest",
+    "frames", "frame_time", "max_zoom", "tile_size", "subdomains", "tags",
+} | _KNOWN_SEARCH_KEYS
+
+
+def _camel_to_snake(key: str) -> str:
+    """``bboxParams`` -> ``bbox_params`` (also leaves snake_case keys unchanged)."""
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", key).lower()
+
+
+def _snake_to_camel(key: str) -> str:
+    """``bbox_params`` -> ``bboxParams``."""
+    head, *rest = key.split("_")
+    return head + "".join(p[:1].upper() + p[1:] for p in rest)
+
+
+def _with_key_aliases(cfg: dict) -> dict:
+    """Copy a config block exposing both camelCase and snake_case key spellings.
+
+    ``catalog.yml`` historically used camelCase (``bboxParams``, ``dataKey``),
+    while snake_case is the Python/YAML convention users write by reflex. Adding
+    the missing spelling as an alias means either works, and no lookup changes.
+    Unknown keys are reported separately (see :func:`_warn_unknown_keys`).
+    """
+    if not isinstance(cfg, dict):
+        return {}
+    out = dict(cfg)
+    for key, value in cfg.items():
+        if not isinstance(key, str):
+            continue
+        alias = _snake_to_camel(key) if "_" in key else _camel_to_snake(key)
+        if alias != key:
+            out.setdefault(alias, value)
+    return out
+
+
+def _warn_unknown_keys(provider: str, block: dict, known: set[str], where: str) -> None:
+    """Log a warning for config keys the loader will ignore (catches typos)."""
+    import difflib
+
+    for key in block:
+        if not isinstance(key, str) or _camel_to_snake(key) in known:
+            continue
+        close = difflib.get_close_matches(_camel_to_snake(key), sorted(known),
+                                          n=1, cutoff=0.6)
+        hint = f" — did you mean '{close[0]}'?" if close else ""
+        log.warning(f"[{provider}] unknown key '{key}' in {where}{hint} (ignored)")
+
 
 def _resolve_env(value):
     """Recursively substitute ``${VAR}`` / ``${VAR:-default}`` from os.environ.
@@ -248,7 +310,8 @@ def load_catalog(
         if not isinstance(provider_cfg, dict):
             continue
 
-        search_cfg = provider_cfg.get("search") or {}
+        search_cfg = _with_key_aliases(provider_cfg.get("search") or {})
+        _warn_unknown_keys(provider_name, search_cfg, _KNOWN_SEARCH_KEYS, "search")
         raw_type = search_cfg.get("type", "")
         is_plugin = raw_type.endswith(".py")
         if not is_plugin and raw_type not in _SEARCH_TYPES:
@@ -297,7 +360,9 @@ def load_catalog(
                 continue
 
         for product_name, product_cfg in (provider_cfg.get("products") or {}).items():
-            product_cfg = product_cfg or {}
+            product_cfg = _with_key_aliases(product_cfg or {})
+            _warn_unknown_keys(provider_name, product_cfg, _KNOWN_PRODUCT_KEYS,
+                               f"products.{product_name}")
             layer_id = f"{provider_name}__{product_name}"
             try:
                 if is_plugin:
@@ -314,6 +379,9 @@ def load_catalog(
                         search_cfg, auth_headers, aws_config, no_sign_request,
                     )
                 layers.append(layer)
+                # Keep the human description from catalog.yml on the layer so
+                # `catalog.info()` can expose it (it carries the curated hints).
+                layer.description = str(product_cfg.get("description") or "")
             except Exception as exc:
                 log.warning(f"[{provider_name}] could not create layer {layer_id}: {exc}")
 
