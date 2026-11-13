@@ -150,7 +150,12 @@ class RESTLayer(BaseLayer):
         gdf = gpd.GeoDataFrame(rows, geometry=geoms, crs="EPSG:4326")
         if request.crs and request.crs != "EPSG:4326":
             gdf = gdf.to_crs(request.crs)
-        log.info(f"[{self.layer_id}] REST: {len(gdf)} features")
+        if len(gdf) == 0:
+            where = f" over bbox={request.bbox}" if request.bbox else ""
+            log.warning(f"[{self.layer_id}] REST: 0 features{where} — check the "
+                        f"endpoint/params (silent empty response) or the AOI")
+        else:
+            log.info(f"[{self.layer_id}] REST: {len(gdf)} features")
         return gdf
 
     def _collect(self, requests, base_params: dict) -> list:
@@ -160,7 +165,15 @@ class RESTLayer(BaseLayer):
             log.debug("[%s] GET %s params=%s", self.layer_id, self.url, _redact(merged))
             resp = requests.get(self.url, params=merged, timeout=self.timeout)
             resp.raise_for_status()
-            return resp.json()
+            payload = resp.json()
+            # ArcGIS (and some other APIs) answer a bad request/params with a
+            # 200 + {"error": {...}} instead of an HTTP error. Surface it rather
+            # than parsing it as zero records.
+            if isinstance(payload, dict) and payload.get("error"):
+                err = payload["error"]
+                msg = err.get("message") if isinstance(err, dict) else str(err)
+                raise ValueError(f"[{self.layer_id}] REST server error: {msg}")
+            return payload
 
         def _records(payload) -> list:
             if isinstance(payload, dict):

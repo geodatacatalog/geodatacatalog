@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any, Literal
@@ -51,7 +51,6 @@ class GeoRequest:
             Default (when neither source is set): the last 7 days.
         max_features: Maximum number of features (vector layers).
         bands: STAC spectral bands to download (e.g. ``["red", "nir"]``).
-        filters: Free-form extra filters forwarded to the provider.
         sort_by: STAC item ordering (``"cloud_cover"``, ``"date"`` for most
             recent first, or ``"date_asc"`` for oldest first).
         cloud_cover: Maximum cloud cover (%) — overrides the layer setting.
@@ -66,7 +65,6 @@ class GeoRequest:
     datetime: str | None = None
     max_features: int | None = None
     bands: list[str] | None = None
-    filters: dict[str, Any] = field(default_factory=dict)
     sort_by: Literal["cloud_cover", "date", "date_asc"] | None = None
     cloud_cover: int | None = None
     polygon_id: Any = None
@@ -104,7 +102,6 @@ class GeoRequest:
             "datetime":     self.datetime,
             "max_features": self.max_features,
             "bands":        self.bands,
-            "filters":      self.filters,
             "sort_by":      self.sort_by,
             "cloud_cover":  self.cloud_cover,
             "polygon_id":   self.polygon_id,
@@ -166,7 +163,8 @@ class GeoRequest:
             "datetime": self.datetime,
             "bands": self.bands,
             "cloud_cover": self.cloud_cover,
-            "filters": self.filters,
+            "max_features": self.max_features,
+            "sort_by": self.sort_by,
             "zoom": self.zoom,
         }, sort_keys=True)
         return hashlib.sha256(payload.encode()).hexdigest()[:16]

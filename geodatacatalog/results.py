@@ -458,7 +458,6 @@ class CatalogResults:
                     "datetime":     getattr(req, "datetime", None),
                     "max_features": getattr(req, "max_features", None),
                     "bands":        getattr(req, "bands", None),
-                    "filters":      getattr(req, "filters", {}),
                     "sort_by":      getattr(req, "sort_by", None),
                     "cloud_cover":  getattr(req, "cloud_cover", None),
                     "polygon_id":   getattr(req, "polygon_id", None),
@@ -509,7 +508,6 @@ class CatalogResults:
                 "datetime":     req.datetime,
                 "max_features": req.max_features,
                 "bands":        req.bands,
-                "filters":      req.filters,
                 "sort_by":      req.sort_by,
                 "cloud_cover":  req.cloud_cover,
                 "polygon_id":   req.polygon_id,
@@ -589,6 +587,8 @@ class CatalogResults:
             d["aoi_gdf"] = gpd.read_file(io.StringIO(_aoi_str)) if _aoi_str else None
             if d.get("bbox"):
                 d["bbox"] = tuple(d["bbox"])
+            # Exports written before the removal of ``filters`` still carry it.
+            d.pop("filters", None)
             return GeoRequest(**d)
 
         if p.is_dir():
@@ -910,7 +910,6 @@ def _make_sub_request(request: GeoRequest, row, row_datetime=None, polygon_id=No
         datetime=row_datetime if row_datetime is not None else request.datetime,
         max_features=request.max_features,
         bands=request.bands,
-        filters=request.filters,
         sort_by=request.sort_by,
         cloud_cover=request.cloud_cover,
         polygon_id=polygon_id,

@@ -98,6 +98,12 @@ class WFSLayer(BaseLayer):
             if len(gdf_page) < self.product.page_size:
                 break
             if request.max_features and startindex >= request.max_features:
+                # Hard network cap: stop paginating instead of walking every
+                # page of a huge layer (some WFS expose thousands of pages).
+                log.warning(
+                    f"[{self.layer_id}] stopped pagination at {startindex:,} features "
+                    f"(max_features={request.max_features:,})"
+                )
                 break
 
         if not all_gdfs:
@@ -115,5 +121,15 @@ class WFSLayer(BaseLayer):
             log.info(f"[{self.layer_id}] Post-fetch spatial filter: {len(gdf)} features in bbox")
         if request.crs and gdf.crs.to_epsg() != int(request.crs.split(":")[-1]):
             gdf = gdf.to_crs(request.crs)
+        # Exact cap + explicit flag: a capped result must never look complete.
+        truncated = bool(request.max_features and len(gdf) > request.max_features)
+        if truncated:
+            log.warning(
+                f"[{self.layer_id}] {len(gdf):,} features retrieved, truncated to "
+                f"max_features={request.max_features:,} — NOT the full extent"
+            )
+            gdf = gdf.iloc[: request.max_features].reset_index(drop=True)
         log.info(f"[{self.layer_id}] WFS: {len(gdf)} features")
+        if truncated:
+            gdf.attrs["truncated"] = True
         return gdf

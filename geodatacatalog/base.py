@@ -21,6 +21,21 @@ from .utils import _export_dataset_to_raster, _gdf_to_geojson_features
 log = logging.getLogger(__name__)
 
 
+def _is_empty_result(data) -> bool:
+    """True for a result holding no record/pixel — such results are not cached.
+
+    Caching an empty payload turns a transient/configuration error (wrong URL,
+    silent API failure) into a persistent one, since the cache would keep
+    serving "0 feature" even after the config is fixed.
+    """
+    if isinstance(data, gpd.GeoDataFrame):
+        return len(data) == 0
+    if isinstance(data, (list, tuple)):
+        return len(data) == 0
+    size = getattr(data, "size", None)
+    return isinstance(size, int) and size == 0
+
+
 def retry_on_network_error(retries: int = 4, delay: float = 2.0, extra_exceptions: tuple = ()):
     """Exponential-backoff retry decorator for synchronous network calls.
 
@@ -142,7 +157,10 @@ class BaseLayer(ABC):
         log.info(f"[{self.layer_id}] ✓ {domain} responded in {time.monotonic() - t0:.1f}s")
 
         if self.cacheable and not getattr(cache, '_is_noop', False):
-            self._cache_save(data, key, cache)
+            if _is_empty_result(data):
+                log.info(f"[{self.layer_id}] empty result — not cached")
+            else:
+                self._cache_save(data, key, cache)
         return LayerResult(self.layer_id, self._infer_kind(data), data,
                            request.crs, request.bbox, self.url)
 
