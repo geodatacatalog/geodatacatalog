@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -15,6 +16,18 @@ from .request import GeoRequest
 from .results import CatalogResults, _clip_to_aoi, _make_sub_request
 
 log = logging.getLogger(__name__)
+
+#: Attributes on ``layer.product`` that carry the provider's own layer name.
+_PRODUCT_SELECTOR_ATTRS = ("typename", "collection", "layer_name", "coverage_id", "product_type")
+
+#: Columns of the :meth:`Catalog.info` frame.
+_INFO_COLUMNS = ("layer_id", "provider", "product", "type", "kind", "url", "description")
+
+
+def _layer_ref_variants(value: str) -> set[str]:
+    """Normalise a layer reference: casefold, strip, and drop ``ns:``/``provider__`` prefixes."""
+    v = str(value).strip().casefold()
+    return {v, v.split(":")[-1], v.split("__")[-1]}
 
 
 class _NullCache:
@@ -120,7 +133,10 @@ class GeoDataCatalog:
                 An int limits the number of concurrent polygons (semaphore).
             no_cache: Bypass the disk cache entirely (no reads, no writes).
         """
-        target = list(self.layers.keys()) if layers is None else layers
+        requested = list(self.layers.keys()) if layers is None else layers
+        # Accept provider identifiers too (WFS typename, STAC collection, …) and
+        # fail early with close matches instead of silently skipping the layer.
+        target = [self.resolve_layer_id(lid) for lid in requested]
         cache = _NullCache() if no_cache else self.cache
         if request.aoi_gdf is not None and len(request.aoi_gdf) > 1:
             aoi_4326 = request.aoi_gdf.to_crs("EPSG:4326")
@@ -233,12 +249,30 @@ class GeoDataCatalog:
     def remove_layer(self, layer_id: str):
         self.layers.pop(layer_id, None)
 
-    def info(self) -> "pd.DataFrame":
-        """Return a DataFrame describing every layer in the catalog."""
+    def info(self, layer: str | None = None, *, index: bool = True) -> "pd.DataFrame":
+        """Return a DataFrame describing every layer in the catalog.
+
+        Args:
+            layer: optional filter to a single layer — canonical layer id or a
+                provider identifier (WFS typename, STAC collection, …), resolved
+                with :meth:`resolve_layer_id`; an unknown name raises a
+                ``ValueError`` listing close matches instead of returning an
+                empty frame.
+            index: index the frame by ``layer_id`` (default), so
+                ``catalog.info().loc[<layer_id>]`` works. ``layer_id`` is kept
+                as a column too (``drop=False``), so filtering on the column
+                keeps working. Pass ``index=False`` for the legacy RangeIndex.
+
+        Example::
+
+            catalog.info(layer="sa:Sage_FXX")
+            catalog.info().loc["sandre_zpl__sage_bassins_versants_nommes"]
+        """
         import pandas as pd
         rows = []
         for lid, l in self.layers.items():
             parts = lid.split("__", 1)
+            desc = " ".join(str(getattr(l, "description", "") or "").split())
             rows.append({
                 "layer_id": lid,
                 "provider": parts[0],
@@ -246,8 +280,47 @@ class GeoDataCatalog:
                 "type": type(l).__name__.replace("Layer", ""),
                 "kind": l.kind.name,
                 "url": l.url,
+                "description": (desc[:70] + "…") if len(desc) > 70 else desc,
             })
-        return pd.DataFrame(rows)
+        df = pd.DataFrame(rows, columns=list(_INFO_COLUMNS))
+        if layer is not None:
+            df = df[df["layer_id"] == self.resolve_layer_id(layer)]
+        return df.set_index("layer_id", drop=False) if index else df
+
+    def resolve_layer_id(self, name: str) -> str:
+        """Return the canonical layer id matching ``name``.
+
+        Accepts the exact layer id, or the provider's own identifier — WFS
+        typename, STAC collection, WMS/WMTS layer, WCS coverage — with or
+        without its namespace prefix (``sa:X`` == ``X``). Raises ``ValueError``
+        with close matches rather than silently returning nothing.
+        """
+        if name in self.layers:
+            return name
+        # ref (normalised) -> layer id, for both ids and provider identifiers
+        refs: dict[str, str] = {}
+        for lid, layer in self.layers.items():
+            values = _layer_ref_variants(lid)
+            product = getattr(layer, "product", None)
+            for attr in _PRODUCT_SELECTOR_ATTRS:
+                value = getattr(product, attr, None) if product is not None else None
+                if isinstance(value, str) and value:
+                    values |= _layer_ref_variants(value)
+            for v in values:
+                refs.setdefault(v, lid)
+
+        matches = {refs[v] for v in _layer_ref_variants(name) if v in refs}
+        if len(matches) == 1:
+            return matches.pop()
+        if matches:
+            raise ValueError(
+                f"{name!r} is ambiguous: it matches {sorted(matches)}. Pass the exact layer id."
+            )
+        close = difflib.get_close_matches(name.strip().casefold(), list(refs), n=3, cutoff=0.5)
+        hint = f" Did you mean {sorted({refs[c] for c in close})}?" if close else ""
+        raise ValueError(
+            f"Unknown layer {name!r}.{hint} Available ids: {list(self.layers)}"
+        )
 
     def select_layers(
         self,
