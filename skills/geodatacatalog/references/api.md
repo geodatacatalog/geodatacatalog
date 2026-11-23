@@ -16,10 +16,10 @@ catalog.info()                 # DataFrame indexed by layer_id (.loc[id] works)
 catalog.info(layer="sa:Sage_FXX")      # filter: layer id or provider identifier
 catalog.layers                 # dict of layer_id -> layer
 catalog.select_layers(kind="VECTOR")   # ipywidgets checkbox picker (Jupyter)
-catalog.clear_cache("ign__communes")   # or clear_cache() for everything
+catalog.clear_cache("<layer_id>")   # or clear_cache() for everything
 ```
 
-Layer ids are `{provider_name}__{product_id}` (e.g. `ign__communes`, `earth_search__S2_L2A`).
+Layer ids are `{provider_name}__{product_id}` (e.g. `<layer_id>`, `<stac_layer_id>`).
 
 Providers whose required environment variables are unset are **skipped** at load time with a warning;
 the rest of the catalog still works. Secrets live in `catalog.yml` as `${VAR}` and are resolved from
@@ -57,22 +57,22 @@ an `id`/`fid`/`uid` column becomes the `polygon_id`.
 Returns a `CatalogResults` (dict-like + fluent API). `layers` defaults to all layers.
 
 ```python
-results = catalog.fetch(request, layers=["ign__communes", "earth_search__S2_L2A"])
+results = catalog.fetch(request, layers=["<layer_id>", "<stac_layer_id>"])
 print(results)
 ```
 
 ## `CatalogResults`
 
 ```python
-gdf   = results["ign__communes"]            # vector  -> GeoDataFrame
+gdf   = results["<layer_id>"]            # vector  -> GeoDataFrame
 da    = results["ign_wmts__foret"]          # raster  -> xarray.DataArray
-items = results["earth_search__S2_L2A"]     # STAC    -> list[pystac.Item]
+items = results["<stac_layer_id>"]     # STAC    -> list[pystac.Item]
 
 results.explore()                           # all layers on one Folium map
 results.sel("ign_wmts__foret").explore()    # one layer
 results.compute_stats()                     # per-polygon zonal statistics
 results.export("./output")                  # geojson for vectors, GeoTIFF for rasters
-results.export("./output", formats={"ign__communes": "gpkg", "earth_search__S2_L2A": "nc"})
+results.export("./output", formats={"<layer_id>": "gpkg", "<stac_layer_id>": "nc"})
 
 # reload later from exported files (request restored from _request.json)
 results = catalog.from_files("./output")
@@ -85,7 +85,7 @@ Multi-polygon mode: `results[0]` (first polygon), `results["layer_id"]` (that la
 ### STAC workflow — inspect, filter, sort, then download
 
 ```python
-sel = results.sel("earth_search__S2_L2A")    # items: date, cloud %, coverage %
+sel = results.sel("<stac_layer_id>")    # items: date, cloud %, coverage %
 (results
     .sort(by="cloud_cover")                  # or "datetime", "coverage"
     .filter(coverage=100)                    # full-AOI coverage only
@@ -115,7 +115,7 @@ provider_name:
             productType: <remote identifier>
             description: Human readable description
             static: true        # no time dimension -> datetime filter skipped
-            # timeout: 120      # per-product; raise for slow GetCapabilities (e.g. EFFIS WFS)
+            # timeout: 120      # per-product; raise for slow GetCapabilities (some WFS are slow)
 ```
 
 REST providers are config-driven (templated query params, pagination) — see `README.md` for the GBIF
@@ -137,14 +137,10 @@ fields relevant to that layer (`bbox`, `crs`, `max_features`; `+ resolution/zoom
 ```python
 catalog = load_catalog()              # ~/catalog.yml + settings defaults
 catalog.fetch(request, no_cache=True)     # bypass for one call
-catalog.clear_cache("ign__communes")      # or clear_cache() for everything
+catalog.clear_cache("<layer_id>")      # or clear_cache() for everything
 ```
 
 ## Bundled providers (highlights)
 
-`earth_search` (STAC: S2 L2A, S1 GRD, Landsat, Copernicus DEM), `cop_dataspace` (Sentinel, S3 keys),
-`geodes` (THEIA OSO land cover), `ign` (WFS: communes, bâti, routes, forêt, RPG, ZNIEFF...),
-`ign_wmts` (ortho, Plan IGN, BD Forêt, Corine LC), `brgm` (geology), `sandre` (water),
-`hubeau`/`hubeau_nappes` (REST hydrometry/groundwater), `effis` (fire), `soilgrids_*`,
-`gebco` (bathymetry), `openstreetmap` (OSMNX). ~40 layers in the bundled `catalog.yml`;
-~90 services in the explorer registry (`SOURCES.md`).
+See the repo's `catalog.yml` for the curated layers and `SOURCES.md` for the explorer registry
+(~160 services across all themes — imagery, elevation, boundaries, tabular APIs…).

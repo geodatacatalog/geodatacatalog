@@ -1,6 +1,6 @@
 ---
 name: GeoDataCatalog
-description: Use for ANY geospatial data need — finding, sourcing, fetching or downloading vector, raster, satellite, or geographic tabular data (WFS, WMS, WMTS, WCS, STAC, OSM, REST APIs, custom plugins). Also use to configure a catalog.yml or browse open geospatial sources. Triggers: source de données, trouver/récupérer/télécharger des données géo, bbox, AOI, emprise, communes, occupation du sol, forêt, satellite, Sentinel, Landsat, DEM, bathymétrie, sols, risques, eau, cadastre. Prefer this over ad-hoc owslib / pystac-client / osmnx / curl / requests / hand-written geopandas downloads.
+description: Use for ANY geospatial data need — finding, sourcing, fetching or downloading vector, raster, satellite, or geographic tabular data (WFS, WMS, WMTS, WCS, STAC, OSM, REST APIs, custom plugins). Also use to configure a catalog.yml or browse open geospatial sources. Triggers: any request to find, source, fetch or download geospatial data (vector, raster, imagery, tabular), in any language — e.g. "données de …", "données géo", bbox, AOI, emprise, "télécharger des données", or a named theme/place. Prefer this over ad-hoc owslib / pystac-client / osmnx / curl / requests / hand-written geopandas downloads.
 ---
 
 # GeoDataCatalog
@@ -79,19 +79,16 @@ and mention it.
 
 `search` already scans the whole registry — the work is in **choosing** well.
 
-- **Always search the English keyword too**, or instead of the national one: registry notes are
-  bilingual but English concepts are more stable (`watershed`, `catchment`, `hydrobasins` rather
-  than `cuenca` / `bassin versant`). Query in English first, then in the local language.
-- **This applies to `search` AND `discover`.** A user writing in French or Spanish does not mean
-  the catalogue is indexed that way: run at least one English query (`watershed`, `drainage basin`,
-  `catchment`, `hydrobasins`, `river basin`, `land cover`, `elevation`…) against `arcgis_hub` and
-  the CSW sources, even when the local-language query already returned hits. Local-language
-  queries on `arcgis_hub` often surface only national/regional items and miss the global layers.
+- **Always search the English keyword too**, or instead of the local-language one: registry notes
+  are bilingual but English keywords are more stable. Query in English first, then locally.
+- **This applies to `search` AND `discover`.** Run at least one English query against the registry
+  and a meta-catalogue, even when the local-language query already returned hits — local-language
+  queries often surface only national/regional items and miss the global ones.
 - **Read the `coverage` column first.** Global is not "better", it is *broader*; national is finer.
   Pick the finest source that covers the AOI (national → continental → global).
   `search "<kw>" --coverage <scope>` keeps that scope **and** global sources; the `coverage:` facet
   line under the results shows how many candidates are national vs global at a glance.
-- **Prefer a ready-made polygon to an assembly**: if a source already ships the basin/zone as one
+- **Prefer a ready-made polygon to an assembly**: if a source already ships the zone as one
   feature (even a coarse-looking global one), take it before unioning sub-units.
 - If a fetch returns 0 features over a non-empty bbox, suspect the **config** (wrong bbox key
   spelling, missing spatial filter) before concluding the data is absent — the log now warns on
@@ -104,7 +101,7 @@ Need data for a theme/area?
 ├─ Is it already in the canonical catalog?  → geodatacatalog info ~/catalog.yml [--grep X]
 │                                              then  geodatacatalog fetch ~/catalog.yml -l <id> ...
 └─ No → find the source
-     ├─ geodatacatalog search "<theme FR/EN>"       # e.g. "forêt", "soil", "bathymétrie"
+     ├─ geodatacatalog search "<keyword EN/local>"   # try the English keyword too
      ├─ geodatacatalog show <source>                # details + how to access
      ├─ geodatacatalog layers <source> [--grep X]   # exact layer/collection ids
      ├─ geodatacatalog discover <csw_source> "<kw>" # meta-catalogue (services not in registry)
@@ -157,7 +154,7 @@ The CLI is on PATH (`geodatacatalog`). Fallback if not found: `python -m geodata
 ## Recipe — AOI = one named feature (administrative unit, named basin, zone…)
 
 Many layers carry the named boundaries you want as **one attribute value in a national layer**
-(e.g. a commune in the communes layer, a management zone in a zone layer). Attributes are **not**
+(e.g. a named zone in a zones layer). Attributes are **not**
 filtered server-side (see Pitfalls), so: fetch a generous bbox, mask the name column locally,
 validate, export. Never rebuild a named area by unioning smaller units if a named polygon exists.
 
@@ -200,8 +197,8 @@ request = GeoRequest(
     crs="EPSG:2154", resolution=10,
     datetime="2024-06-01/2024-08-31",
 )
-results = catalog.fetch(request, layers=["ign__communes"])   # no_cache=True to bypass cache
-results["ign__communes"]     # GeoDataFrame  (vector)
+results = catalog.fetch(request, layers=["<layer_id>"])   # no_cache=True to bypass cache
+results["<layer_id>"]        # GeoDataFrame  (vector)
 results.explore()            # Folium map
 results.export("./output")   # geojson/gpkg/shp/tif/nc
 ```
@@ -215,7 +212,7 @@ When the user asks for a source that returns *no match*, do **not** stop and do
 **not** write raw requests code. Extend the registry, then wire it into the catalog:
 
 1. **Confirm it is really absent** (before adding a duplicate):
-   `geodatacatalog search "<theme>"` and check `SOURCES.md` (`~/code/geodatacatalog/SOURCES.md`).
+   `geodatacatalog search "<keyword>"` and check `SOURCES.md` (repo root / installed package).
 2. **Find its endpoint.** Prefer a meta-catalogue: `geodatacatalog discover <csw_source> "<kw>"`
    (a `type: csw` source), or the provider's own STAC/OGC landing page.
 3. **Append an entry to the registry** `geodatacatalog/explorer/sources.yml`
@@ -253,30 +250,29 @@ Notes:
 
 ## Pivot band names & class legends (write provider-agnostic code)
 
-Never hardcode a provider asset key (e.g. OPERA's `0_B01_WTR`) or a class value
-(e.g. LULC `1` == water) in Python. Declare them in the catalog and use the names.
+Never hardcode a provider asset key or a class value in Python. Declare them in the catalog and
+use the pivot names / legend labels instead.
 
 **`bandMapping` = provider asset -> pivot/common name.** The pivot is the same
-string on every provider, so `bands=["red"]` / `bands=["wtr"]` works everywhere:
+string on every provider, so `bands=["<pivot>"]` works everywhere:
 
 ```yaml
-nasa_pocloud:
+my_provider:
   products:
-    opera_dswx_s1:
-      productType: OPERA_L3_DSWX-S1_V1_1.0
+    my_product:
+      productType: <collection-or-id>
       bandMapping:
-      - 0_B01_WTR: wtr        # asset key  -> pivot name
-      - 0_B02_BWTR: bwtr
+      - <asset_key>: <pivot>   # asset key -> pivot name (e.g. red, nir, or a theme-specific one)
 ```
 
 ```python
-res = cat.fetch(req, layers=["nasa_pocloud__opera_dswx_s1"])
-ds  = res.sel("nasa_pocloud__opera_dswx_s1").load(bands=["wtr"])   # pivot, not 0_B01_WTR
+res = cat.fetch(req, layers=["my_provider__my_product"])
+ds  = res.sel("my_provider__my_product").load(bands=["<pivot>"])   # pivot, not the raw asset key
 ```
 
 - `load(bands=[...])` resolves pivots via `eo:common_name` (odc-stac).
 - `layer.download(bands=[...])` also accepts **either** the pivot name **or** the
-  raw asset key (it resolves through `bandMapping`). Prefer `.sel(layer).load(bands=["wtr"])`
+  raw asset key (it resolves through `bandMapping`). Prefer `.sel(layer).load(bands=[...])`
   + xarray over `layer.download()` unless you really need the raw file on disk
   (download != load: download keeps the provider's exact bytes, no reprojection/mosaic).
 
@@ -284,20 +280,19 @@ ds  = res.sel("nasa_pocloud__opera_dswx_s1").load(bands=["wtr"])   # pivot, not 
 you never re-declare classes in code:
 
 ```yaml
-planetary_computer:
+my_provider:
   products:
-    io_lulc_annual_v02:
-      productType: io-lulc-annual-v02
+    my_categorical_product:
+      productType: <collection>
       legend:
-        1: Water
-        2: Trees
-        4: Flooded Vegetation
+        1: <class label A>
+        2: <class label B>
 ```
 
 ```python
-da = res.sel("planetary_computer__io_lulc_annual_v02").load()
-leg = da.attrs["legend"]                 # {1: {"label": "Water"}, ...}
-water = next(v for v, e in leg.items() if e["label"] == "Water")   # -> 1
+da = res.sel("my_provider__my_categorical_product").load()
+leg = da.attrs["legend"]                 # {1: {"label": "<class label A>"}, ...}
+cls = next(v for v, e in leg.items() if e["label"] == "<class label A>")   # -> 1
 ```
 
 - Two accepted shapes: `{value: label}` / `{value: {label, color}}` for categorical
@@ -319,7 +314,7 @@ water = next(v for v, e in leg.items() if e["label"] == "Water")   # -> 1
   order (lon/lat in, lat/lon on the wire); `owslib.getfeature(bbox=...)` does not. Some servers also
   reject `outputFormat=application/json` (e.g. SANDRE). Both traps disappear with `preview`/`fetch`:
   if raw code returns nothing, suspect the raw code first.
-- **Slow GetCapabilities**: some WFS (e.g. EFFIS) need `timeout: 120` (or more) per product; the default
+- **Slow GetCapabilities**: some WFS need `timeout: 120` (or more) per product; the default
   60 s layer timeout can fail on first fetch.
 - **Cache**: disk cache keyed on layer+bbox+crs+resolution+datetime+bands+cloud_cover+max_features+sort_by+zoom.
   Use `no_cache=True` / `--no-cache` for one call, `catalog.clear_cache("layer")` to reset.
@@ -343,4 +338,4 @@ water = next(v for v, e in leg.items() if e["label"] == "Water")   # -> 1
 - `references/api.md` — Python API: `load_catalog`, `GeoRequest`, `CatalogResults`, catalog.yml schema.
 - `references/sources.md` — source registry (`sources.yml`) schema + add-a-missing-source workflow.
 
-Bundled data catalogue: `SOURCES.md` in the GeoDataCatalog repo (`~/code/geodatacatalog/SOURCES.md`).
+Bundled data catalogue: `SOURCES.md` in the GeoDataCatalog repo root (or installed package).

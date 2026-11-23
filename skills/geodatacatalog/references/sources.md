@@ -36,7 +36,7 @@ Validated by `Source.__post_init__` in `geodatacatalog/explorer/registry.py`.
 | `endpoint` | yes | service root, **no** OGC query params (`SERVICE=`, `REQUEST=`...) |
 | `provider` | no | organisation |
 | `coverage` | no (default `global`) | `global`, `europe`, `france`, ... |
-| `themes` | no | canonical themes used by `search` (e.g. `satellite`, `water`, `landcover`, `soil`, `elevation`, `climate`, `fire`) |
+| `themes` | no | canonical theme keywords used by `search` (any domain — imagery, boundaries, environment, climate, hazards…) |
 | `auth` | no (default `none`) | `none` \| `api_key` \| `oauth` |
 | `auth_url` | no | signup page (shown in SOURCES.md, clickable) — set even for `auth: none` sources whose **assets** are gated (NASA Earthdata, CDSE S3) |
 | `paid` | no (default `false`) | no free tier at all |
@@ -57,7 +57,7 @@ the standard header, so round-tripping is safe.
 ```bash
 # 1. confirm it's absent
 geodatacatalog search "my theme"
-grep -i "provider" ~/code/geodatacatalog/SOURCES.md
+grep -i "<provider>" SOURCES.md   # at the repo root / installed package
 
 # 2. find the endpoint (meta-catalogue or provider landing page)
 geodatacatalog discover <csw_source> "keyword"

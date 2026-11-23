@@ -1,8 +1,9 @@
 # AGENTS.md — download geodata from any source over any AOI with GeoDataCatalog
 
 > Full agent playbook (installable skill): [`skills/geodatacatalog/SKILL.md`](skills/geodatacatalog/SKILL.md)
-> — copy it to your agent's skills dir (`~/.config/opencode/skills/geodatacatalog/`) so it triggers
-> on any geospatial request, from any project. This file is the in-repo summary.
+> — install it into your agent's skills directory (the exact path depends on your agent — check
+> its documentation) under the name `geodatacatalog/`, so it triggers on any geospatial request,
+> from any project. This file is the in-repo summary.
 
 Repo = `geodatacatalog`: WFS · WMS · WMTS · WCS · STAC · OSM · REST · Python plugins behind one YAML
 catalog, with disk cache, parallel fetch, AOI clipping, normalised outputs
@@ -37,20 +38,20 @@ Check which file is in effect: `geodatacatalog config`.
 ## Find a source → add it → fetch it
 
 ```bash
-geodatacatalog info --grep "<theme>"                  # 1) already in ~/catalog.yml?
-geodatacatalog search "<theme EN + FR>" --limit 20    # 2) registry (try English keywords too)
+geodatacatalog info --grep "<keyword>"               # 1) already in ~/catalog.yml?
+geodatacatalog search "<keyword EN + local language>" --limit 20   # 2) registry (try English keywords too)
 geodatacatalog show <source_id>                       # details/auth/status (registry id!)
 geodatacatalog layers <source_id> --grep <kw>        # exact layer ids  (--grep -i X FAILS: argparse eats -i)
-geodatacatalog preview <source_id> <layer> --bbox 1.4,43.5,1.5,43.6   # schema + count + Folium map
+geodatacatalog preview <source_id> <layer> --bbox <minx,miny,maxx,maxy>   # schema + count + Folium map
 geodatacatalog add <source_id> <layer> -o ~/catalog.yml
 # ad-hoc service: geodatacatalog add myprov <layer> --type WFS --endpoint https://… -o ~/catalog.yml
-# meta-catalogues: geodatacatalog discover eea_sdi "land cover"
+# meta-catalogues: geodatacatalog discover <meta_catalogue_source> "<keyword>"
 ```
 
 CLI fetch (bbox is always **lon/lat EPSG:4326**; negative bbox needs `--bbox=-1.9,40.7,…`):
 
 ```bash
-geodatacatalog fetch -l ign__communes --bbox 1.40,43.55,1.50,43.65 -o output/ --explore map.html
+geodatacatalog fetch -l <layer_id> --bbox <minx,miny,maxx,maxy> -o output/ --explore map.html
 ```
 
 Python:
@@ -60,15 +61,15 @@ from geodatacatalog import load_catalog, GeoRequest, geocode_aoi
 
 catalog = load_catalog()                      # ~/catalog.yml + settings defaults
 catalog.info()                                # layer table (provider__product)
-req = GeoRequest(geocode_aoi("Haute-Garonne, France"), datetime="2024-06-01/2024-08-31")
-results = catalog.fetch(req, layers=["ign__communes", "earth_search__S2_L2A"])
+req = GeoRequest(geocode_aoi("<place name>"), datetime="<YYYY-MM-DD/YYYY-MM-DD>")
+results = catalog.fetch(req, layers=["<layer_id>"])   # ids from catalog.info()
 print(results)                                # summary; failures in results.errors
 results.export("output/")                     # geojson/gpkg/tif/nc + _request.json
 # STAC layers return list[pystac.Item] first — then:
-results.sel("earth_search__S2_L2A").sort("cloud_cover").filter(coverage=100).first().load(bands=["red","green","blue"])
+results.sel("<stac_layer_id>").sort("cloud_cover").filter(coverage=100).first().load(bands=["<band>", ...])
 ```
 
-AOI = one named feature (commune, basin…): fetch a generous bbox, filter the name column
+AOI = one named feature (a named administrative/management zone…): fetch a generous bbox, filter the name column
 **client-side** (`gdf[col].str.strip().str.casefold() == value`) — `GeoRequest` has no attribute
 filter; validate (1 feature, `is_valid`, metric area, `total_bounds`).
 

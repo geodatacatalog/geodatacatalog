@@ -9,15 +9,15 @@ Fallback invocation if not on PATH: `python -m geodatacatalog.explorer.cli <comm
 
 ### `search` — FR/EN thematic search
 ```
-geodatacatalog search "forêt"
-geodatacatalog search soil --coverage france --limit 15
+geodatacatalog search "<keyword>"
+geodatacatalog search <keyword> --coverage <scope> --limit 15
 ```
 Options: `query` (positional), `--coverage {france|europe|global...}`, `--limit` (default 15).
 Query matches French or English keywords across the ~90 curated sources.
 
 ### `show` — a source's details + how to access it
 ```
-geodatacatalog show effis
+geodatacatalog show <source_id>
 ```
 Prints type, provider, coverage, themes, endpoint, auth, status, notes and the next commands.
 Use it especially for meta-catalogues and download/registry sources.
@@ -29,7 +29,7 @@ not always). Then use `geodatacatalog info ~/catalog.yml --grep <x>` / grep the 
 
 ### `layers` — list a source's layers/collections
 ```
-geodatacatalog layers ign --grep commune
+geodatacatalog layers <source_id> --grep <kw>
 geodatacatalog layers earth_search --limit 50
 ```
 Options: `source` (positional), `--grep`, `--limit` (default 50).
@@ -37,19 +37,19 @@ Outputs `id  title`, where `id` is the exact value to pass to `add`/`preview`.
 
 ### `discover` — search a meta-catalogue by keyword
 ```
-geodatacatalog discover eea_sdi "land cover"
-geodatacatalog discover gee "dynamic world"
-geodatacatalog discover sextant "bathymétrie" --bbox 1.4,43.5,1.5,43.6 --limit 20
+geodatacatalog discover <meta_catalogue_source> "<keyword>"
+geodatacatalog discover <dataset_catalogue> "<keyword>"
+geodatacatalog discover <meta_catalogue_source> "<keyword>" --bbox <minx,miny,maxx,maxy> --limit 20
 ```
-Options: `source` (a CSW-type source, or `gee`), `query`, `--bbox minx,miny,maxx,maxy` (EPSG:4326),
+Options: `source` (a meta-catalogue source id), `query`, `--bbox minx,miny,maxx,maxy` (EPSG:4326),
 `--limit` (default 20).
 Finds services not in the registry; results give service URLs to feed into `add --endpoint`.
 
 ### `add` — add layers to a catalog.yml (creates/merges)
 ```
-geodatacatalog add gebco GEBCO_LATEST -o catalog.yml
-geodatacatalog add ign ign__communes -o catalog.yml
-geodatacatalog add herault_dfci ns:pistes --type WFS --endpoint https://... -o catalog.yml
+geodatacatalog add <source_id> <layer> -o ~/catalog.yml
+geodatacatalog add <source_id> <layer> -o ~/catalog.yml
+geodatacatalog add <name> <layer> --type WFS --endpoint https://... -o ~/catalog.yml
 ```
 Options: `source` + `layers...` (positional); for ad-hoc services: `--type {WFS|WMS|WMTS|WCS|STAC|REST}`
 and `--endpoint <url>` (both required together), `--auth {none|api_key|oauth}`.
@@ -58,14 +58,14 @@ Generated blocks are validated with `load_catalog()` before being written.
 
 ### `init-catalog` — full catalog from a theme
 ```
-geodatacatalog init-catalog --theme soil -o soil.yml
+geodatacatalog init-catalog --theme <theme> -o ~/catalog.yml
 geodatacatalog init-catalog --theme forest --coverage france -o catalog.yml
 ```
 Options: `--theme` (repeatable), `--coverage`, `--include-failing`, `-o/--output` (default `catalog.yml`).
 
 ### `preview` — fetch one layer on a small bbox → Folium HTML
 ```
-geodatacatalog preview gebco GEBCO_LATEST --bbox 1.40,43.55,1.50,43.65 --open
+geodatacatalog preview <source_id> <layer> --bbox <minx,miny,maxx,maxy> --open
 geodatacatalog preview earth_search S2_L2A --datetime 2024-06-01/2024-08-31 -o preview.html
 ```
 Options: `source`, `layer`, `--bbox` (default Toulouse `1.40,43.55,1.50,43.65`), `--datetime`,
@@ -74,7 +74,7 @@ Options: `source`, `layer`, `--bbox` (default Toulouse `1.40,43.55,1.50,43.65`),
 ### `check` / `md` — health-check the registry
 ```
 geodatacatalog check                 # probe every service, update sources.yml + SOURCES.md
-geodatacatalog check --id effis --fetch
+geodatacatalog check --id <source_id> --fetch
 geodatacatalog md                    # regenerate SOURCES.md without probing
 ```
 `check` options: `--theme` (repeatable), `--id` (repeatable), `--timeout` (default 20),
@@ -103,7 +103,7 @@ Lookup order: explicit path → `$GEODATACATALOG_CONFIG` → `./geodatacatalog.c
 ### `info` — list the layers of a catalog.yml
 ```
 geodatacatalog info catalog.yml
-geodatacatalog info catalog.yml --grep commune --kind VECTOR
+geodatacatalog info --grep <kw> --kind VECTOR
 ```
 Options: `--grep` (any column, including `description`), `--kind {VECTOR|RASTER|STAC_ITEMS}`.
 
@@ -118,7 +118,7 @@ Gotchas:
 
 ### `fetch` — fetch layers from a catalog.yml and export
 ```
-geodatacatalog fetch catalog.yml -l ign__communes --bbox 1.4,43.5,1.5,43.6 \
+geodatacatalog fetch -l <layer_id> --bbox <minx,miny,maxx,maxy> \
                      -o out --explore map.html --open
 geodatacatalog fetch catalog.yml --aoi zones.geojson --datetime 2024-06-01/2024-08-31 \
                      --crs EPSG:2154 --resolution 10 --format gpkg -o out
