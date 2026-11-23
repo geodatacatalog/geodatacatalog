@@ -275,8 +275,8 @@ def _build_layer(search_type: str, layer_id: str, api_endpoint: str,
 
 
 def load_catalog(
-    path: str | Path,
-    cache_dir: str = "./geo_cache",
+    path: str | Path | None = None,
+    cache_dir: str | None = None,
     cache_ttl: int | None = None,
     max_workers: int | None = None,
     plugin_search_dirs: list[str | Path] | None = None,
@@ -286,16 +286,19 @@ def load_catalog(
     """Load a :class:`GeoDataCatalog` from a YAML provider configuration.
 
     Args:
-        path: Path to the YAML file (see ``catalog.yml`` for the format).
+        path: Path to the provider YAML file (see ``catalog.yml`` for the
+            format). Default: the ``catalog`` setting of
+            ``geodatacatalog.config.yml`` (``~/.geodatacatalog/catalog.yml``).
         cache_dir: Directory of the disk cache (SQLite + GeoTIFF files).
-        cache_ttl: Cache time-to-live in seconds. Default: the
-            ``cache_ttl`` of the settings (``geodatacatalog.yml``, 7 days).
+            Default: the ``cache_dir`` setting (``~/.geodatacatalog/cache``).
+        cache_ttl: Cache time-to-live in seconds (settings default: 7 days).
         max_workers: Maximum concurrent HTTP connections (settings default: 4).
         plugin_search_dirs: Extra directories to look up ``<name>.py`` plugin
             modules. The directory of the YAML file is always searched.
         settings: Explicit :class:`Settings`; by default they are loaded from
-            ``config_path`` / ``$GEODATACATALOG_CONFIG`` / ``./geodatacatalog.yml``.
-        config_path: Path to a ``geodatacatalog.yml`` settings file.
+            ``config_path`` / ``$GEODATACATALOG_CONFIG`` /
+            ``./geodatacatalog.config.yml``.
+        config_path: Path to a ``geodatacatalog.config.yml`` settings file.
 
     Returns:
         A ready-to-use GeoDataCatalog. Layer ids are ``{provider}__{product}``.
@@ -303,6 +306,12 @@ def load_catalog(
     import yaml
 
     from .settings import load_settings
+
+    st = settings if settings is not None else load_settings(config_path)
+    if path is None:
+        path = st.catalog
+    if cache_dir is None:
+        cache_dir = st.cache_dir
 
     path = Path(path)
     # search: the catalog's own dir, then user dirs, then geodatacatalog's shipped plugins
@@ -395,10 +404,12 @@ def load_catalog(
                 log.warning(f"[{provider_name}] could not create layer {layer_id}: {exc}")
 
     log.info(f"load_catalog: {len(layers)} layers loaded from {path}")
-    return GeoDataCatalog(
+    catalog = GeoDataCatalog(
         layers=layers,
         cache_dir=cache_dir,
         cache_ttl=cache_ttl,
         max_workers=max_workers,
-        settings=settings if settings is not None else load_settings(config_path),
+        settings=st,
     )
+    catalog.catalog_path = Path(path)
+    return catalog

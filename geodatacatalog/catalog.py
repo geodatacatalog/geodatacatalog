@@ -99,7 +99,7 @@ class GeoDataCatalog:
     def __init__(
         self,
         layers: list[BaseLayer],
-        cache_dir: str = "./geo_cache",
+        cache_dir: str | None = None,
         cache_ttl: int | None = None,
         max_workers: int | None = None,
         http_timeout: int | None = None,
@@ -108,12 +108,13 @@ class GeoDataCatalog:
     ):
         from .settings import load_settings
 
-        # Runtime knobs come from the settings (geodatacatalog.yml at the
-        # project root by default); explicit constructor args win over the file.
+        # Runtime knobs come from the settings (geodatacatalog.config.yml at
+        # the project root by default); explicit constructor args win over it.
         self.settings: Settings = settings if settings is not None else load_settings()
         self.layers: dict[str, BaseLayer] = {l.layer_id: l for l in layers}
         for layer in self.layers.values():
             layer.settings = self.settings
+        cache_dir = cache_dir or self.settings.cache_dir
         self.cache = diskcache.Cache(cache_dir, size_limit=self.settings.cache_size_limit)
         self.cache_ttl = cache_ttl if cache_ttl is not None else self.settings.cache_ttl
         self.max_workers = max_workers if max_workers is not None else self.settings.max_workers
@@ -121,6 +122,8 @@ class GeoDataCatalog:
         self.user_agent = user_agent or self.settings.user_agent
         self._cache_dir = Path(cache_dir)
         self._cache_dir.mkdir(parents=True, exist_ok=True)
+        #: Catalog file this instance was loaded from (set by load_catalog).
+        self.catalog_path: Path | None = None
 
     def fetch(
         self,

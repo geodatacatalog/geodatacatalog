@@ -81,7 +81,7 @@ def retry_on_network_error(retries: int | None = None, delay: float | None = Non
     Retries connection/timeout errors and HTTP 429/5xx responses (honouring
     the ``Retry-After`` header when present); other HTTP errors raise at once.
     ``retries``/``delay`` default to the user settings (``retry_attempts`` /
-    ``retry_delay`` in ``geodatacatalog.yml``). ``extra_exceptions`` adds
+    ``retry_delay`` in ``geodatacatalog.config.yml``). ``extra_exceptions`` adds
     exception types to retry (e.g. pystac_client APIError).
     """
     import functools

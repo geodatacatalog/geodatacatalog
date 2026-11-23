@@ -291,7 +291,12 @@ def cmd_discover(args) -> int:
 
 
 def _load_user_catalog(args):
-    """Load the user's catalog.yml (not the source registry)."""
+    """Load the user's catalog (not the source registry).
+
+    ``args.catalog`` / ``args.cache_dir`` are None unless given on the command
+    line — load_catalog then falls back to the ``catalog`` / ``cache_dir``
+    settings of geodatacatalog.config.yml.
+    """
     from .. import load_catalog
     return load_catalog(args.catalog, cache_dir=args.cache_dir,
                         plugin_search_dirs=args.plugin_dir or None)
@@ -313,8 +318,9 @@ def cmd_info(args) -> int:
     if len(df) == 1 and "description" in df.columns and df.iloc[0]["description"]:
         full = catalog.layers[df.index[0]].description
         print(f"\ndescription: {full}")
+    cat_path = getattr(catalog, "catalog_path", None) or args.catalog or "catalog.yml"
     print(f"\n{len(df)} layer(s). Fetch with: "
-          f"geodatacatalog fetch {args.catalog} -l <layer_id> --bbox ...")
+          f"geodatacatalog fetch {cat_path} -l <layer_id> --bbox ...")
     return 0
 
 
@@ -453,9 +459,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_init_catalog)
 
     def _catalog_opts(par):
-        par.add_argument("catalog", nargs="?", default="catalog.yml",
-                         help="path to a catalog.yml (default: ./catalog.yml)")
-        par.add_argument("--cache-dir", default="./geo_cache")
+        par.add_argument("catalog", nargs="?", default=None,
+                         help="path to the catalog YAML (default: the `catalog` setting "
+                              "of geodatacatalog.config.yml, ~/.geodatacatalog/catalog.yml)")
+        par.add_argument("--cache-dir", default=None,
+                         help="disk cache directory (default: the `cache_dir` setting, "
+                              "~/.geodatacatalog/cache)")
         par.add_argument("--plugin-dir", action="append",
                          help="extra directory to look up .py plugin modules (repeatable)")
 

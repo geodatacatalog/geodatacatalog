@@ -4,6 +4,7 @@ network/ memory guards. No network access anywhere."""
 import hashlib
 import json
 import logging
+from pathlib import Path
 
 import pytest
 import requests
@@ -17,7 +18,7 @@ from geodatacatalog.layers.wfs import WFSLayer
 from geodatacatalog.layers.wms import WMSLayer
 from geodatacatalog.layers.wmts import WMTSLayer
 from geodatacatalog.results import _clip_to_aoi
-from geodatacatalog.settings import load_settings, parse_size
+from geodatacatalog.settings import Settings, load_settings, parse_size
 
 # --- settings YAML --------------------------------------------------------
 
@@ -30,16 +31,26 @@ def test_parse_size():
 
 
 def test_load_settings_from_yaml(tmp_path):
-    p = tmp_path / "geodatacatalog.yml"
+    p = tmp_path / "geodatacatalog.config.yml"
     p.write_text(
+        "catalog: ./my_catalog.yml\ncache_dir: ./my_cache\n"
         "cache_ttl: 60\ncache_size_limit: 2GiB\nmax_tiles: 16\nsome_unknown_key: 1\n",
         encoding="utf-8",
     )
     st = load_settings(p)
+    assert st.catalog == "./my_catalog.yml"      # relative paths kept as-is
+    assert st.cache_dir == "./my_cache"
     assert st.cache_ttl == 60
     assert st.cache_size_limit == 2 * 1024**3
     assert st.max_tiles == 16
     assert st.max_workers == 4  # untouched keys keep their defaults
+
+
+def test_default_paths_live_in_home():
+    import os
+    st = Settings()
+    assert st.catalog == os.path.expanduser("~/.geodatacatalog/catalog.yml")
+    assert st.cache_dir == os.path.expanduser("~/.geodatacatalog/cache")
 
 
 def test_load_settings_missing_explicit_path_raises(tmp_path):
@@ -47,9 +58,16 @@ def test_load_settings_missing_explicit_path_raises(tmp_path):
         load_settings(tmp_path / "nope.yml")
 
 
+def test_legacy_config_name_still_found(tmp_path, monkeypatch):
+    monkeypatch.delenv("GEODATACATALOG_CONFIG", raising=False)
+    (tmp_path / "geodatacatalog.yml").write_text("cache_ttl: 77\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert load_settings().cache_ttl == 77
+
+
 def test_catalog_reads_settings_from_project_root(tmp_path, monkeypatch):
     monkeypatch.delenv("GEODATACATALOG_CONFIG", raising=False)
-    (tmp_path / "geodatacatalog.yml").write_text("cache_ttl: 123\nmax_workers: 9\n", encoding="utf-8")
+    (tmp_path / "geodatacatalog.config.yml").write_text("cache_ttl: 123\nmax_workers: 9\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)  # the "project root" for this test
     cat = GeoDataCatalog(layers=[], cache_dir=str(tmp_path / "c"))
     assert cat.cache_ttl == 123
@@ -57,11 +75,30 @@ def test_catalog_reads_settings_from_project_root(tmp_path, monkeypatch):
     # Explicit constructor args still win over the YAML file.
     cat2 = GeoDataCatalog(layers=[], cache_dir=str(tmp_path / "c2"), cache_ttl=5)
     assert cat2.cache_ttl == 5
+    # cache_dir omitted → the settings default (home), not ./geo_cache.
+    cat3 = GeoDataCatalog(layers=[], settings=Settings(cache_dir=str(tmp_path / "c3")))
+    assert str(cat3._cache_dir) == str(tmp_path / "c3")
+
+
+def test_load_catalog_defaults_from_settings(tmp_path, monkeypatch):
+    monkeypatch.delenv("GEODATACATALOG_CONFIG", raising=False)
+    (tmp_path / "geodatacatalog.config.yml").write_text(
+        "catalog: ./my_catalog.yml\ncache_dir: ./my_cache\ncache_ttl: 999\n", encoding="utf-8")
+    (tmp_path / "my_catalog.yml").write_text(yaml.safe_dump({
+        "prov": {"search": {"type": "REST", "api_endpoint": "https://example.org"},
+                 "products": {"l": {"productType": "x"}}},
+    }), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    cat = load_catalog()  # no path, no cache_dir → both from the config file
+    assert cat.cache_ttl == 999
+    assert "prov__l" in cat.layers
+    assert cat.catalog_path == Path("my_catalog.yml")  # as written in the config
+    assert Path(cat.cache.directory).resolve() == (tmp_path / "my_cache").resolve()
 
 
 def test_load_catalog_uses_config_yaml(tmp_path, monkeypatch):
     monkeypatch.delenv("GEODATACATALOG_CONFIG", raising=False)
-    (tmp_path / "geodatacatalog.yml").write_text("cache_ttl: 999\n", encoding="utf-8")
+    (tmp_path / "geodatacatalog.config.yml").write_text("cache_ttl: 999\n", encoding="utf-8")
     (tmp_path / "catalog.yml").write_text(yaml.safe_dump({
         "prov": {"search": {"type": "REST", "api_endpoint": "https://example.org"},
                  "products": {"l": {"productType": "x"}}},
