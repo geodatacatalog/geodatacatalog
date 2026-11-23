@@ -533,7 +533,7 @@ Walkthrough notebook: [examples/explore_sources.ipynb](examples/explore_sources.
 
 ## Caching
 
-Every fetch is cached on disk (`diskcache`, SQLite index; rasters stored as GeoTIFF). The key hashes `layer_id + bbox + crs + resolution + datetime + bands + cloud_cover + max_features + sort_by + zoom`.
+Every fetch is cached on disk (`diskcache`, SQLite index; rasters stored as GeoTIFF). The key hashes the **layer configuration** (url, typename, legend, band_mapping…) plus the request fields that actually matter for that layer (`bbox`, `crs`, `max_features` for vector; `+ resolution/zoom`, and `datetime` for temporal layers) — so editing `catalog.yml` invalidates stale entries, and a WFS layer is not re-cached when the datetime changes.
 
 ```python
 catalog = load_catalog("catalog.yml",
@@ -543,6 +543,23 @@ catalog = load_catalog("catalog.yml",
 catalog.fetch(request, no_cache=True)            # bypass for one call
 catalog.clear_cache("ign__communes")             # or clear_cache() for everything
 ```
+
+### Runtime settings — `geodatacatalog.yml`
+
+User-tunable knobs live in a YAML file at the **project root** (defaults shown; every key is optional). Point elsewhere with the `GEODATACATALOG_CONFIG` env var or `load_settings(path)` / `load_catalog(..., config_path=...)`:
+
+```yaml
+cache_ttl: 604800        # disk-cache TTL in seconds (7 days)
+cache_size_limit: 10GiB  # disk-cache ceiling; entries are culled beyond this
+max_workers: 4           # max concurrent layers / HTTP connections
+http_timeout: 60         # per-request HTTP timeout (s)
+max_tiles: 4096          # WMTS/XYZ mosaic ceiling in tiles — zoom auto-reduced beyond
+max_pixels: 50000000     # WMS GetMap ceiling in pixels — image capped beyond (coarser)
+retry_attempts: 4        # retries on timeout/connection errors and HTTP 429/5xx
+retry_delay: 2.0         # delay before the first retry (s), exponential backoff
+```
+
+Constructor arguments (`cache_ttl=`, `max_workers=`…) still override the file.
 
 To diagnose performance, a profiling script is included:
 

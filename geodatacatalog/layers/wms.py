@@ -10,7 +10,7 @@ import numpy as np
 import rioxarray
 import xarray as xr
 
-from ..base import BaseLayer, LayerKind, retry_on_network_error
+from ..base import RASTER_CACHE_FIELDS, BaseLayer, LayerKind, retry_on_network_error
 from ..request import GeoRequest
 from ..utils import _apply_legend, _rgba_to_classes
 
@@ -57,6 +57,17 @@ class WMSLayer(BaseLayer):
     """
 
     kind = LayerKind.RASTER
+
+    # WMS layers can be temporal (the request datetime snaps to a time position).
+    cache_fields = RASTER_CACHE_FIELDS | {"datetime"}
+
+    @staticmethod
+    def _cap_size(width: int, height: int, max_pixels: int | None) -> tuple[int, int]:
+        """Cap a GetMap image to ``max_pixels``, keeping the aspect ratio (memory guard)."""
+        if max_pixels and width * height > max_pixels:
+            factor = math.sqrt(max_pixels / (width * height))
+            return max(1, int(width * factor)), max(1, int(height * factor))
+        return width, height
 
     def __init__(self, layer_id, url, layer_name, style="",
                  img_format="image/png", srs="EPSG:4326",
@@ -142,6 +153,15 @@ class WMSLayer(BaseLayer):
 
         height = max(64, round((maxy - miny) / res_deg))
         width  = max(64, round((maxx - minx) * math.cos(math.radians(lat_center)) / res_deg))
+        # Memory guard: cap the single GetMap image to settings.max_pixels.
+        capped = self._cap_size(width, height, getattr(self.settings, "max_pixels", None))
+        if capped != (width, height):
+            log.warning(
+                f"[{self.layer_id}] {width}×{height}px exceeds max_pixels="
+                f"{self.settings.max_pixels} — capping to {capped[0]}×{capped[1]}px "
+                f"(coarser resolution, same extent)"
+            )
+            width, height = capped
         zoom_src = "request" if request.zoom else ("layer" if self.product.zoom else "auto")
         log.info(f"[{self.layer_id}] WMS zoom={zoom} ({zoom_src}) → {width}×{height}px  res={res_deg:.6g}°/px")
 

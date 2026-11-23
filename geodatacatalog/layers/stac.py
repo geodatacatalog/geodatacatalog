@@ -590,6 +590,9 @@ class STACLayer(BaseLayer):
 
     kind = LayerKind.STAC_ITEMS
 
+    # Search depends on datetime/bands/cloud_cover/sort_by — keep every request field.
+    cache_fields = None
+
     def __init__(self, layer_id, url, collection,
                  bands: list[str] | None = None,
                  cloud_cover: int | None = None,

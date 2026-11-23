@@ -153,9 +153,15 @@ class GeoRequest:
 
         return m
 
-    def cache_key(self, layer_id: str) -> str:
-        """Deterministic SHA-256 key of the request parameters for one layer."""
-        payload = json.dumps({
+    def cache_key(self, layer_id: str, fields: set[str] | None = None) -> str:
+        """Deterministic SHA-256 key of the request parameters for one layer.
+
+        ``fields`` restricts which request parameters enter the key (see
+        ``BaseLayer.cache_fields``): a WFS layer does not depend on
+        ``datetime``/``bands``, so changing them must not duplicate cache
+        entries. ``None`` keeps every parameter (legacy behaviour).
+        """
+        payload = {
             "layer": layer_id,
             "bbox": self.bbox,
             "crs": self.crs,
@@ -166,5 +172,7 @@ class GeoRequest:
             "max_features": self.max_features,
             "sort_by": self.sort_by,
             "zoom": self.zoom,
-        }, sort_keys=True)
-        return hashlib.sha256(payload.encode()).hexdigest()[:16]
+        }
+        if fields is not None:
+            payload = {"layer": layer_id, **{k: v for k, v in payload.items() if k in fields}}
+        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]

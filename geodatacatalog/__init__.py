@@ -19,6 +19,7 @@ from .catalog import GeoDataCatalog, LayerSelection
 from .config import load_catalog
 from .request import GeoRequest
 from .results import CatalogResults
+from .settings import Settings, load_settings
 
 __version__ = "0.1.0"
 
@@ -30,7 +31,9 @@ __all__ = [
     "LayerKind",
     "LayerResult",
     "LayerSelection",
+    "Settings",
     "geocode_aoi",
     "load_catalog",
+    "load_settings",
     "__version__",
 ]

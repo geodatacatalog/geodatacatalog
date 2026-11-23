@@ -30,6 +30,7 @@ from .layers import (
     WMTSLayer,
     XYZLayer,
 )
+from .settings import Settings
 
 log = logging.getLogger(__name__)
 
@@ -276,24 +277,32 @@ def _build_layer(search_type: str, layer_id: str, api_endpoint: str,
 def load_catalog(
     path: str | Path,
     cache_dir: str = "./geo_cache",
-    cache_ttl: int = 86400 * 7,
-    max_workers: int = 4,
+    cache_ttl: int | None = None,
+    max_workers: int | None = None,
     plugin_search_dirs: list[str | Path] | None = None,
+    settings: Settings | None = None,
+    config_path: str | Path | None = None,
 ) -> GeoDataCatalog:
     """Load a :class:`GeoDataCatalog` from a YAML provider configuration.
 
     Args:
         path: Path to the YAML file (see ``catalog.yml`` for the format).
         cache_dir: Directory of the disk cache (SQLite + GeoTIFF files).
-        cache_ttl: Cache time-to-live in seconds (default: 7 days).
-        max_workers: Maximum concurrent HTTP connections.
+        cache_ttl: Cache time-to-live in seconds. Default: the
+            ``cache_ttl`` of the settings (``geodatacatalog.yml``, 7 days).
+        max_workers: Maximum concurrent HTTP connections (settings default: 4).
         plugin_search_dirs: Extra directories to look up ``<name>.py`` plugin
             modules. The directory of the YAML file is always searched.
+        settings: Explicit :class:`Settings`; by default they are loaded from
+            ``config_path`` / ``$GEODATACATALOG_CONFIG`` / ``./geodatacatalog.yml``.
+        config_path: Path to a ``geodatacatalog.yml`` settings file.
 
     Returns:
         A ready-to-use GeoDataCatalog. Layer ids are ``{provider}__{product}``.
     """
     import yaml
+
+    from .settings import load_settings
 
     path = Path(path)
     # search: the catalog's own dir, then user dirs, then geodatacatalog's shipped plugins
@@ -391,4 +400,5 @@ def load_catalog(
         cache_dir=cache_dir,
         cache_ttl=cache_ttl,
         max_workers=max_workers,
+        settings=settings if settings is not None else load_settings(config_path),
     )

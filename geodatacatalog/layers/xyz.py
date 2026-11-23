@@ -16,10 +16,10 @@ from io import BytesIO
 import numpy as np
 import xarray as xr
 
-from ..base import BaseLayer, LayerKind, retry_on_network_error
+from ..base import RASTER_CACHE_FIELDS, BaseLayer, LayerKind, retry_on_network_error
 from ..request import GeoRequest
 from ..utils import _rgba_to_classes
-from .wmts import WMTSLayer
+from .wmts import WMTSLayer, _fit_zoom_to_max_tiles
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +61,9 @@ class XYZLayer(BaseLayer):
     """
 
     kind = LayerKind.RASTER
+
+    # The request datetime selects the manifest frame, so it is part of the cache key.
+    cache_fields = RASTER_CACHE_FIELDS | {"datetime"}
 
     def __init__(self, layer_id, url, url_template: str | None = None,
                  manifest: str | None = None, frames: str | None = None,
@@ -182,6 +185,9 @@ class XYZLayer(BaseLayer):
         zoom = request.zoom or self.product.zoom or WMTSLayer._auto_zoom(maxx - minx)
         if self.product.max_zoom is not None:
             zoom = min(zoom, int(self.product.max_zoom))
+        # Memory guard: cap the number of tiles mosaicked into the canvas.
+        zoom = _fit_zoom_to_max_tiles(self, (minx, miny, maxx, maxy), zoom,
+                                      getattr(self.settings, "max_tiles", None))
         n = 2 ** zoom
         # web-mercator validity bounds; out-of-range tiles simply don't exist
         lat_lo, lat_hi = max(miny, -85.0511), min(maxy, 85.0511)

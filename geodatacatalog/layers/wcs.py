@@ -7,7 +7,7 @@ from io import BytesIO
 import rioxarray
 import xarray as xr
 
-from ..base import BaseLayer, LayerKind, retry_on_network_error
+from ..base import RASTER_CACHE_FIELDS, BaseLayer, LayerKind, retry_on_network_error
 from ..request import GeoRequest
 
 log = logging.getLogger(__name__)
@@ -29,6 +29,9 @@ class WCSLayer(BaseLayer):
     """
 
     kind = LayerKind.RASTER
+
+    # WCS coverages can carry a time dimension, so datetime stays in the cache key.
+    cache_fields = RASTER_CACHE_FIELDS | {"datetime"}
 
     def __init__(self, layer_id, url, coverage_id: str | None = None,
                  scale_size: int = 128,

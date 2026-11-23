@@ -14,6 +14,7 @@ import xarray as xr
 from .base import BaseLayer, LayerKind
 from .request import GeoRequest
 from .results import CatalogResults, _clip_to_aoi, _make_sub_request
+from .settings import Settings
 
 log = logging.getLogger(__name__)
 
@@ -99,17 +100,25 @@ class GeoDataCatalog:
         self,
         layers: list[BaseLayer],
         cache_dir: str = "./geo_cache",
-        cache_ttl: int = 86400,
-        max_workers: int = 4,
-        http_timeout: int = 60,
-        user_agent: str = "geodatacatalog (https://pypi.org/project/geodatacatalog/)",
+        cache_ttl: int | None = None,
+        max_workers: int | None = None,
+        http_timeout: int | None = None,
+        user_agent: str | None = None,
+        settings: Settings | None = None,
     ):
+        from .settings import load_settings
+
+        # Runtime knobs come from the settings (geodatacatalog.yml at the
+        # project root by default); explicit constructor args win over the file.
+        self.settings: Settings = settings if settings is not None else load_settings()
         self.layers: dict[str, BaseLayer] = {l.layer_id: l for l in layers}
-        self.cache = diskcache.Cache(cache_dir)
-        self.cache.ttl = cache_ttl  # read by layers as the `expire=` of new entries
-        self.max_workers = max_workers
-        self.http_timeout = http_timeout
-        self.user_agent = user_agent
+        for layer in self.layers.values():
+            layer.settings = self.settings
+        self.cache = diskcache.Cache(cache_dir, size_limit=self.settings.cache_size_limit)
+        self.cache_ttl = cache_ttl if cache_ttl is not None else self.settings.cache_ttl
+        self.max_workers = max_workers if max_workers is not None else self.settings.max_workers
+        self.http_timeout = http_timeout if http_timeout is not None else self.settings.http_timeout
+        self.user_agent = user_agent or self.settings.user_agent
         self._cache_dir = Path(cache_dir)
         self._cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -132,6 +141,10 @@ class GeoDataCatalog:
                 debugging or providers that throttle concurrent connections.
                 An int limits the number of concurrent polygons (semaphore).
             no_cache: Bypass the disk cache entirely (no reads, no writes).
+
+        The returned ``CatalogResults.errors`` maps ``layer_id → message`` for
+        failed layers; in multi-polygon mode it maps
+        ``polygon_id → {layer_id → message}``.
         """
         requested = list(self.layers.keys()) if layers is None else layers
         # Accept provider identifiers too (WFS typename, STAC collection, …) and
@@ -149,7 +162,13 @@ class GeoDataCatalog:
                 )
                 for idx, row in aoi_4326.iterrows()
             ]
-            all_raw_list = self._run_async(self._fetch_all_polygons(sub_requests, target, parallel=parallel_requests, cache=cache))
+            # {polygon_id: {layer_id: message}} — per-polygon failures must not
+            # stay silent (a failed polygon currently degrades to None values).
+            errors_per_poly: dict = {}
+            all_raw_list = self._run_async(
+                self._fetch_all_polygons(sub_requests, target, parallel=parallel_requests,
+                                         cache=cache, errors_per_poly=errors_per_poly)
+            )
             poly_results = []
             for raw, sub_req in zip(all_raw_list, sub_requests):
                 pid = sub_req.polygon_id
@@ -163,7 +182,9 @@ class GeoDataCatalog:
                         except Exception:
                             pass
                 poly_results.append(CatalogResults(raw, self, sub_req))
-            return CatalogResults(poly_results, self, request)
+            results = CatalogResults(poly_results, self, request)
+            results.errors = errors_per_poly
+            return results
         else:
             errors: dict = {}
             raw = self._run_async(self._fetch_all(request, target, parallel=parallel_requests,
@@ -184,7 +205,8 @@ class GeoDataCatalog:
         except RuntimeError:
             return asyncio.run(coro)
 
-    async def _fetch_all_polygons(self, sub_requests: list, layer_ids: list[str], parallel: bool | int = True, cache=None) -> dict:
+    async def _fetch_all_polygons(self, sub_requests: list, layer_ids: list[str], parallel: bool | int = True,
+                                  cache=None, errors_per_poly: dict | None = None) -> dict:
         n = len(sub_requests)
         log.info(f"Fetching {n} polygons × {len(layer_ids)} layers")
         polygon_ids = [r.polygon_id for r in sub_requests]
@@ -193,13 +215,18 @@ class GeoDataCatalog:
 
         counter = 0
 
+        def _errors_for(req):
+            # One error dict per polygon, so layer failures are attributable.
+            return errors_per_poly.setdefault(req.polygon_id, {}) if errors_per_poly is not None else None
+
         if parallel:
             sem = asyncio.Semaphore(parallel if isinstance(parallel, int) else 3)
 
             async def _fetch_with_sem(req):
                 nonlocal counter
                 async with sem:
-                    result = await self._fetch_all(req, layer_ids, parallel=True, cache=cache)
+                    result = await self._fetch_all(req, layer_ids, parallel=True, cache=cache,
+                                                   errors=_errors_for(req))
                 counter += 1
                 log.info(f"Polygon {counter}/{n} OK")
                 return result
@@ -212,7 +239,8 @@ class GeoDataCatalog:
             all_raw = []
             for req in sub_requests:
                 try:
-                    r = await self._fetch_all(req, layer_ids, parallel=False, cache=cache)
+                    r = await self._fetch_all(req, layer_ids, parallel=False, cache=cache,
+                                              errors=_errors_for(req))
                     all_raw.append(r)
                     counter += 1
                     log.info(f"Polygon {counter}/{n} OK")
@@ -244,6 +272,7 @@ class GeoDataCatalog:
             log.info("Cache fully cleared")
 
     def add_layer(self, layer: BaseLayer):
+        layer.settings = self.settings
         self.layers[layer.layer_id] = layer
 
     def remove_layer(self, layer_id: str):

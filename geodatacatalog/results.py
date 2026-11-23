@@ -934,5 +934,7 @@ def _clip_to_aoi(data, aoi_gdf: gpd.GeoDataFrame):
                 return data
             return data.rio.clip(aoi_gdf.to_crs(crs).geometry.values, crs)
     except Exception as e:
-        log.debug(f"Clip AOI impossible ({e}), données non clippées")
+        # A failed clip must be loud: returning unclipped data silently would
+        # skew every downstream statistic/map without any visible error.
+        log.warning(f"AOI clip failed ({e}) — returning UNCLIPPED data")
     return data

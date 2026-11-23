@@ -10,11 +10,36 @@ from io import BytesIO
 import numpy as np
 import xarray as xr
 
-from ..base import BaseLayer, LayerKind, retry_on_network_error
+from ..base import RASTER_CACHE_FIELDS, BaseLayer, LayerKind, retry_on_network_error
 from ..request import GeoRequest
 from ..utils import _rgba_to_classes
 
 log = logging.getLogger(__name__)
+
+
+def _fit_zoom_to_max_tiles(layer, bbox, zoom: int, max_tiles: int | None) -> int:
+    """Lower ``zoom`` until the tile grid fits ``max_tiles`` (memory guard).
+
+    A wide bbox at a high forced zoom can mean tens of thousands of tiles and
+    a multi-GB canvas; instead of exhausting memory, serve the same extent at
+    a coarser zoom and say so. Shared by WMTSLayer and XYZLayer.
+    """
+    if not max_tiles:
+        return zoom
+    nx, ny = WMTSLayer._grid_size(bbox, zoom)
+    if nx * ny <= max_tiles:
+        return zoom
+    fitted = zoom
+    while fitted > 0:
+        fitted -= 1
+        nx, ny = WMTSLayer._grid_size(bbox, fitted)
+        if nx * ny <= max_tiles:
+            break
+    log.warning(
+        f"[{layer.layer_id}] tile grid at zoom {zoom} exceeds max_tiles={max_tiles} "
+        f"— reducing zoom to {fitted} (coarser resolution, same extent)"
+    )
+    return fitted
 
 
 class WMTSLayer(BaseLayer):
@@ -34,6 +59,8 @@ class WMTSLayer(BaseLayer):
     """
 
     kind = LayerKind.RASTER
+
+    cache_fields = RASTER_CACHE_FIELDS
 
     HALF_CIRC = 20037508.342789244
 
@@ -75,6 +102,20 @@ class WMTSLayer(BaseLayer):
         mx = x * tile_size_m - half
         my = half - y * tile_size_m
         return mx, my
+
+    @staticmethod
+    def _grid_size(bbox, zoom: int) -> tuple[int, int]:
+        """(nx, ny) tile counts covering ``bbox`` at ``zoom``, clamped to the valid grid."""
+        minx, miny, maxx, maxy = bbox
+        n = 2 ** zoom
+        x_min, y_max_tile = WMTSLayer._deg_to_tile(minx, miny, zoom)
+        x_max, y_min_tile = WMTSLayer._deg_to_tile(maxx, maxy, zoom)
+        x_min, x_max = max(0, x_min), min(n - 1, x_max)
+        y_min_tile, y_max_tile = max(0, y_min_tile), min(n - 1, y_max_tile)
+        return x_max - x_min + 1, y_max_tile - y_min_tile + 1
+
+    def _fit_zoom(self, bbox, zoom: int, max_tiles: int | None) -> int:
+        return _fit_zoom_to_max_tiles(self, bbox, zoom, max_tiles)
 
     def _select_tile_matrix_set(self, wmts) -> str:
         """A Web-Mercator TileMatrixSet valid for this layer.
@@ -156,6 +197,8 @@ class WMTSLayer(BaseLayer):
         levels = self._matrix_levels(wmts, tms)
         if levels:  # clamp to what the layer offers (GIBS true-colour caps at 9)
             zoom = min(max(zoom, levels[0]), levels[-1])
+        # Memory guard: cap the number of tiles mosaicked into the canvas.
+        zoom = self._fit_zoom(bbox, zoom, getattr(self.settings, "max_tiles", None))
         matrix_id = self._matrix_id(wmts, tms, zoom)
         log.info(f"[{self.layer_id}] WMTS zoom={zoom} tms={tms} matrix={matrix_id} fmt={fmt}")
 

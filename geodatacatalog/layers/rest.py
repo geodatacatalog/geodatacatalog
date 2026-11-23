@@ -49,6 +49,9 @@ class RESTLayer(BaseLayer):
 
     kind = LayerKind.VECTOR
 
+    # The request datetime feeds the templated year params, so it is part of the cache key.
+    cache_fields = BaseLayer.cache_fields | {"datetime"}
+
     def __init__(self, layer_id, url,
                  bbox_params: dict | None = None,
                  data_key="data", lon_field="longitude", lat_field="latitude",

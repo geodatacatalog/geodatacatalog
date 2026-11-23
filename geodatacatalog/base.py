@@ -16,9 +16,48 @@ import rioxarray  # noqa: F401 — registers the .rio accessor on xarray
 import xarray as xr
 
 from .request import GeoRequest
+from .settings import Settings, default_settings
 from .utils import _export_dataset_to_raster, _gdf_to_geojson_features
 
 log = logging.getLogger(__name__)
+
+#: HTTP status codes worth retrying (rate limiting + transient server errors).
+_RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
+
+#: Key names whose values are masked before they can reach a cache key.
+_SECRET_KEY_HINTS = ("key", "token", "secret", "password", "auth", "credential", "header")
+
+
+def _redact_secrets(obj):
+    """Recursively mask secret-looking values so they never land in a cache key."""
+    from types import SimpleNamespace
+
+    if isinstance(obj, SimpleNamespace):
+        return _redact_secrets(vars(obj))
+    if isinstance(obj, dict):
+        return {
+            k: ("***" if any(h in str(k).lower() for h in _SECRET_KEY_HINTS) else _redact_secrets(v))
+            for k, v in obj.items()
+        }
+    if isinstance(obj, (list, tuple)):
+        return [_redact_secrets(v) for v in obj]
+    return obj
+
+
+def _retry_after_seconds(response, cap: float = 60.0) -> float | None:
+    """Parse a ``Retry-After`` header (delta-seconds or HTTP-date) into seconds, capped."""
+    value = response.headers.get("Retry-After") if response is not None else None
+    if not value:
+        return None
+    try:
+        return min(float(value), cap)
+    except ValueError:
+        from email.utils import parsedate_to_datetime
+        try:
+            import time as _time
+            return min(max(parsedate_to_datetime(value).timestamp() - _time.time(), 0.0), cap)
+        except (TypeError, ValueError):
+            return None
 
 
 def _is_empty_result(data) -> bool:
@@ -36,10 +75,14 @@ def _is_empty_result(data) -> bool:
     return isinstance(size, int) and size == 0
 
 
-def retry_on_network_error(retries: int = 4, delay: float = 2.0, extra_exceptions: tuple = ()):
+def retry_on_network_error(retries: int | None = None, delay: float | None = None, extra_exceptions: tuple = ()):
     """Exponential-backoff retry decorator for synchronous network calls.
 
-    extra_exceptions: additional exception types to retry (e.g. pystac_client APIError).
+    Retries connection/timeout errors and HTTP 429/5xx responses (honouring
+    the ``Retry-After`` header when present); other HTTP errors raise at once.
+    ``retries``/``delay`` default to the user settings (``retry_attempts`` /
+    ``retry_delay`` in ``geodatacatalog.yml``). ``extra_exceptions`` adds
+    exception types to retry (e.g. pystac_client APIError).
     """
     import functools
     import requests
@@ -47,22 +90,37 @@ def retry_on_network_error(retries: int = 4, delay: float = 2.0, extra_exception
     def decorator(func):
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
+            st = default_settings()
+            attempts = retries if retries is not None else st.retry_attempts
+            base_delay = delay if delay is not None else st.retry_delay
             retriable = (
                 requests.exceptions.Timeout,
                 requests.exceptions.ConnectionError,
                 requests.exceptions.ChunkedEncodingError,
                 *extra_exceptions,
             )
-            for attempt in range(retries):
+            for attempt in range(attempts):
                 try:
                     return func(*args, **kwargs)
-                except retriable as e:
-                    if attempt < retries - 1:
-                        wait = delay * (2 ** attempt)
-                        log.warning(f"{type(e).__name__} (attempt {attempt+1}/{retries}), retry in {wait}s")
+                except requests.exceptions.HTTPError as e:
+                    # Only rate limiting and transient server errors are retried;
+                    # a 4xx client error would fail identically on every attempt.
+                    status = getattr(getattr(e, "response", None), "status_code", None)
+                    if status not in _RETRYABLE_STATUS:
+                        raise
+                    if attempt < attempts - 1:
+                        wait = _retry_after_seconds(e.response) or base_delay * (2 ** attempt)
+                        log.warning(f"HTTP {status} (attempt {attempt+1}/{attempts}), retry in {wait:.1f}s")
                         time.sleep(wait)
                     else:
-                        raise RuntimeError(f"Failed after {retries} attempts: {e}") from e
+                        raise RuntimeError(f"Failed after {attempts} attempts: {e}") from e
+                except retriable as e:
+                    if attempt < attempts - 1:
+                        wait = base_delay * (2 ** attempt)
+                        log.warning(f"{type(e).__name__} (attempt {attempt+1}/{attempts}), retry in {wait}s")
+                        time.sleep(wait)
+                    else:
+                        raise RuntimeError(f"Failed after {attempts} attempts: {e}") from e
                 except Exception:
                     raise
         return wrapper
@@ -73,6 +131,10 @@ class LayerKind(str, Enum):
     VECTOR = "vector"       # → GeoDataFrame
     RASTER = "raster"       # → xarray.DataArray ou Dataset
     STAC_ITEMS = "stac_items"  # → list[pystac.Item]
+
+
+#: Cache fields for raster layers — resolution and zoom change the output pixels.
+RASTER_CACHE_FIELDS = frozenset({"bbox", "crs", "resolution", "zoom"})
 
 
 @dataclass
@@ -108,11 +170,19 @@ class BaseLayer(ABC):
     #: (local files, dynamic plugins, ...).
     cacheable: bool = True
 
-    def __init__(self, layer_id: str, url: str, **kwargs):
+    #: GeoRequest fields that actually change this layer's output. Only those
+    #: enter the cache key, so e.g. a WFS layer is not re-cached when the
+    #: request ``datetime`` changes. ``None`` means "all fields" (used by
+    #: layers whose behaviour is only known at runtime, e.g. plugins/STAC).
+    cache_fields: frozenset[str] | None = frozenset({"bbox", "crs", "max_features"})
+
+    def __init__(self, layer_id: str, url: str, settings: Settings | None = None, **kwargs):
         self.layer_id = layer_id
         self.url = url
         self.timeout: int = int(kwargs.get('timeout', 60))
         self.kwargs = kwargs
+        # Wired to the catalog's settings when the layer joins a GeoDataCatalog.
+        self.settings: Settings = settings if settings is not None else default_settings()
 
     @property
     @abstractmethod
@@ -202,7 +272,7 @@ class BaseLayer(ABC):
         return LayerResult(self.layer_id, kind, data, request.crs, request.bbox, self.url, cached=True)
 
     def _cache_save(self, data, key: str, cache) -> None:
-        ttl = getattr(cache, "ttl", None)
+        ttl = getattr(self.settings, "cache_ttl", None)
         kind = self._infer_kind(data)
 
         if kind == LayerKind.RASTER:
@@ -219,8 +289,32 @@ class BaseLayer(ABC):
             entry = {"kind": kind.value, "features": features}
         cache.set(key, entry, expire=ttl)
 
+    def _config_fingerprint(self) -> str:
+        """Stable hash of the layer configuration (url, product, params, …).
+
+        Part of the cache key: editing ``catalog.yml`` (typename, layer_name,
+        legend, band_mapping…) must invalidate cached results instead of
+        serving stale data until the TTL expires. Secret-looking values
+        (tokens, passwords, auth headers) are redacted before hashing so they
+        never land in the on-disk cache key.
+        """
+        import hashlib
+        import json
+
+        payload = {"url": self.url, "layer_id": self.layer_id}
+        for key, value in vars(self).items():
+            if key.startswith("_") or key in ("kwargs", "settings", "layer_id", "url"):
+                continue
+            payload[key] = value
+        clean = _redact_secrets(payload)
+        blob = json.dumps(clean, sort_keys=True, default=str).encode()
+        return hashlib.sha256(blob).hexdigest()[:12]
+
     def _cache_key(self, request: GeoRequest) -> str:
-        return f"{self.layer_id}:{request.cache_key(self.layer_id)}"
+        return (
+            f"{self.layer_id}:{self._config_fingerprint()}:"
+            f"{request.cache_key(self.layer_id, fields=self.cache_fields)}"
+        )
 
     def __repr__(self):
         from types import SimpleNamespace

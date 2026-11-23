@@ -47,6 +47,9 @@ class PythonPluginLayer(BaseLayer):
                     productType: some-identifier
     """
 
+    # A plugin's behaviour is only known at runtime — keep every request field.
+    cache_fields = None
+
     def __init__(self, layer_id, url, module_path: str, product_type: str,
                  provider_config: dict | None = None, **kwargs):
         super().__init__(layer_id, url, **kwargs)
@@ -54,6 +57,18 @@ class PythonPluginLayer(BaseLayer):
         self.product_type = product_type
         self.provider_config = provider_config or {}
         self._module = None
+
+    def _config_fingerprint(self) -> str:
+        # Hash the plugin source file as well: editing the plugin must
+        # invalidate cached results instead of serving stale data.
+        import hashlib
+
+        base = super()._config_fingerprint()
+        try:
+            src = Path(self.module_path).read_bytes()
+        except OSError:
+            return base
+        return hashlib.sha256(base.encode() + src).hexdigest()[:12]
 
     def _load_module(self):
         if self._module is None:
