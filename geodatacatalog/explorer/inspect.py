@@ -289,6 +289,30 @@ def _raw_temporal(c: dict) -> list | None:
     return [d[:10] if isinstance(d, str) and d else None for d in iv]
 
 
+def _static_stac_collections(endpoint: str) -> list[dict]:
+    """Collections of a *static* STAC catalog (``catalog.json`` / ``collection.json``).
+
+    Object-storage catalogues (Source Cooperative, S3, GitHub Pages) publish a JSON
+    tree instead of a STAC API, so ``GET <endpoint>/collections`` 404s. ``pystac``
+    reads the tree directly; a ``collection.json`` endpoint yields that collection
+    itself, a root ``catalog.json`` yields every collection below it.
+    """
+    import pystac
+
+    try:
+        cat = pystac.read_file(endpoint)  # Collection or Catalog, per the document's "type"
+    except Exception as e:
+        log.debug("[%s] not a static STAC catalog (%s)", endpoint, e)
+        return []
+    try:
+        from ..layers.stac import static_collections
+        collections = static_collections(cat)
+    except Exception as e:
+        log.debug("[%s] static STAC traversal failed (%s)", endpoint, e)
+        return []
+    return [_stac_collection_meta(c) for c in collections]
+
+
 def _raw_stac_collections(endpoint: str) -> list[dict]:
     """List STAC collections from the raw ``/collections`` document.
 
@@ -381,6 +405,9 @@ def _live_service_layers(st: str, endpoint: str) -> list[dict]:
         # mid-stream (e.g. CNES GEODES raises STACTypeError); use it only as a
         # fallback for catalogues that don't serve /collections.
         layers = _raw_stac_collections(endpoint)
+        if not layers:
+            # Static catalogs (JSON tree on object storage, no /collections API)
+            layers = _static_stac_collections(endpoint)
         if not layers:
             import pystac_client
             log.warning("[%s] raw /collections empty; trying typed STAC listing", endpoint)

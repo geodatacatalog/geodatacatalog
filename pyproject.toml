@@ -51,6 +51,7 @@ viz = ["folium", "ipywidgets", "matplotlib", "mapclassify"]
 osm = ["osmnx"]
 s3 = ["boto3"]                  # signed S3 downloads (e.g. Copernicus Data Space)
 overture = ["pmtiles", "mapbox-vector-tile", "mercantile", "duckdb"]  # Overture: vector-tile path (default, fast) + GeoParquet path (duckdb, exact)
+stac_vector = ["duckdb"]        # STAC layers whose items ship GeoParquet assets (e.g. Fields of the World)
 jupyter = ["nest_asyncio", "ipywidgets", "folium", "matplotlib", "mapclassify"]
 netcdf = ["netcdf4", "odc-algo", "h5netcdf", "fsspec[http]", "s3fs"]  # h5netcdf+fsspec: windowed remote read of NetCDF/HDF5 STAC assets (e.g. PC deltares-floods); s3fs: those hosted on S3 (e.g. Copernicus CLMS *.nc)
 # `all` composes every extra above (self-referencing) so a new dependency only
@@ -60,6 +61,7 @@ all = [
     "geodatacatalog[osm]",
     "geodatacatalog[s3]",
     "geodatacatalog[overture]",
+    "geodatacatalog[stac_vector]",
     "geodatacatalog[jupyter]",
     "geodatacatalog[netcdf]",
 ]

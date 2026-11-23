@@ -16,6 +16,15 @@ from shapely.geometry import box
 
 from pystac_client.exceptions import APIError as _StacAPIError
 
+try:  # API-only failures that mean "this is a static catalogue, read the JSON tree"
+    from pystac_client.client import (
+        ClientTypeError as _ClientTypeError,
+        DoesNotConformTo as _DoesNotConformTo,
+    )
+    _StacNotSearchable: tuple[type[BaseException], ...] = (_DoesNotConformTo, _ClientTypeError)
+except ImportError:  # very old pystac-client
+    _StacNotSearchable = ()
+
 from ..base import BaseLayer, LayerKind, LayerResult, retry_on_network_error
 from ..request import GeoRequest
 from ..utils import _normalise_legend
@@ -142,6 +151,202 @@ def _nongeoref_label(asset) -> str | None:
 def _is_helper_asset(asset) -> bool:
     """True for tilejson / preview / browse / thumbnail / metadata sidecar assets."""
     return bool(set(getattr(asset, "roles", None) or []) & _HELPER_ROLES)
+
+
+#: Vector (non-raster) data formats a STAC item can ship: media type / extension → reader.
+_VECTOR_FORMATS = {
+    "application/vnd.apache.parquet": "parquet",
+    "application/x-parquet": "parquet",
+    "application/parquet": "parquet",
+    "application/geoparquet": "parquet",
+    "parquet": "parquet",
+    ".parquet": "parquet",
+    ".pq": "parquet",
+    "application/geo+json": "geojson",
+    "application/vnd.geo+json": "geojson",
+    ".geojson": "geojson",
+}
+
+
+def _vector_asset(items: list) -> tuple[str, str] | None:
+    """``(asset_key, format)`` of a vector data asset (GeoParquet/GeoJSON), if any.
+
+    Some collections publish polygons instead of rasters (e.g. Fields of the
+    World field boundaries as cloud-native GeoParquet). Such a layer is fetched
+    straight into a ``GeoDataFrame`` by :meth:`STACLayer._read_vector_items`
+    rather than through ``odc.stac.load``. Helper assets (tiles, thumbnails,
+    metadata sidecars) are skipped.
+    """
+    if not items:
+        return None
+    for key, asset in (getattr(items[0], "assets", {}) or {}).items():
+        if _is_helper_asset(asset):
+            continue
+        roles = set(getattr(asset, "roles", None) or [])
+        if roles and "data" not in roles:
+            continue
+        fmt = _VECTOR_FORMATS.get(_asset_mt(asset)) or _VECTOR_FORMATS.get(_asset_ext(asset))
+        if fmt:
+            return key, fmt
+    return None
+
+
+#: Opened static STAC catalogs, keyed by href — a catalogue file tree is immutable
+#: enough that re-walking it (60+ item documents) on every request is wasteful.
+_STATIC_CATALOGS: dict[str, Any] = {}
+
+
+def _static_catalog(href: str):
+    """Open a *static* STAC catalog/collection (a JSON tree, no STAC API).
+
+    ``pystac_client`` is API-only: it requires ``/collections`` + ``/search``
+    conformance classes and raises ``ClientTypeError``/``DoesNotConformTo`` on a
+    plain ``catalog.json``/``collection.json`` published on object storage
+    (Source Cooperative, S3, GitHub Pages…). ``pystac`` reads that tree instead.
+    """
+    import pystac
+
+    cat = _STATIC_CATALOGS.get(href)
+    if cat is None:
+        # read_file (not Catalog.from_file) so a type=Collection document opens as a
+        # Collection: Catalog.from_file raises STACTypeError on it.
+        cat = pystac.read_file(href)
+        _STATIC_CATALOGS[href] = cat
+    return cat
+
+
+def static_collections(cat, max_depth: int = 3) -> list:
+    """Collections of a static STAC catalogue, *without* crawling partition sub-catalogs.
+
+    A static tree is usually root ``catalog.json`` → thematic catalogs (``vector/``,
+    ``raster/``) → one ``Collection`` per year → per-partition child catalogs
+    (``raster/2025/zone=NN/catalog.json``, hundreds of them). ``pystac``'s
+    ``get_all_collections()`` walks the whole tree (thousands of HTTP requests, minutes);
+    we stop at each Collection, which is the level a user means by "layer".
+    """
+    import pystac
+
+    out: list = []
+    seen: set[str] = set()
+    queue: list[tuple[Any, int]] = [(cat, 0)]
+    while queue:
+        node, depth = queue.pop(0)
+        if isinstance(node, pystac.Collection):
+            if node.id not in seen:
+                seen.add(node.id)
+                out.append(node)
+            continue
+        if depth >= max_depth:
+            continue
+        try:
+            children = list(node.get_children())
+        except Exception as e:
+            log.debug("[stac] static child listing failed for %s: %s", getattr(node, "id", "?"), e)
+            continue
+        queue.extend((c, depth + 1) for c in children)
+    return out
+
+
+def _static_catalog_items(cat, collection_id: str | None = None) -> list:
+    """Every item of a static catalog/collection, with absolute asset hrefs.
+
+    When ``cat`` is a root catalog and ``collection_id`` is given, only that
+    collection's subtree is walked (so a 60-zone year collection doesn't drag in
+    every other year's items).
+    """
+    import pystac
+
+    target = cat
+    if collection_id and not isinstance(cat, pystac.Collection):
+        # Bounded lookup (see static_collections): get_child(recursive=True) would crawl
+        # the per-partition sub-catalog tree first.
+        target = next((c for c in static_collections(cat) if c.id == collection_id), cat)
+        if target is cat:
+            log.warning("[stac] collection %r not found in static catalogue (using the whole tree)",
+                        collection_id)
+
+    items: list = []
+    if isinstance(target, pystac.Collection):
+        try:
+            items = list(target.get_items())
+        except Exception as e:  # malformed/absent item links
+            log.debug("[stac] static collection item walk failed: %s", e)
+        if not items:  # yearly collections often nest one child catalog per partition
+            for child in target.get_children():
+                try:
+                    items.extend(child.get_items())
+                except Exception as e:
+                    log.debug("[stac] static child %s walk failed: %s", child.id, e)
+    else:
+        items = list(target.get_all_items())
+    for item in items:
+        try:
+            item.make_asset_hrefs_absolute()  # './zone=31/x.parquet' → absolute
+        except Exception:
+            pass
+    return items
+
+
+def _duck_connection():
+    """Warm DuckDB connection (httpfs + spatial) used to read remote GeoParquet."""
+    global _DUCK_CON
+    if _DUCK_CON is not None:
+        return _DUCK_CON
+    try:
+        import duckdb
+    except ModuleNotFoundError as e:
+        raise ModuleNotFoundError(
+            "reading a STAC GeoParquet asset needs DuckDB — install it with "
+            "`pip install geodatacatalog[stac_vector]` (or `pip install duckdb`)"
+        ) from e
+    con = duckdb.connect()
+    con.execute("INSTALL httpfs; LOAD httpfs; INSTALL spatial; LOAD spatial; "
+                "SET http_retries=5; SET http_keep_alive=true;")
+    for pragma in ("SET enable_object_cache=true", "SET enable_http_metadata_cache=true"):
+        try:
+            con.execute(pragma)
+        except Exception:  # pragma not supported on this DuckDB build
+            pass
+    _DUCK_CON = con
+    return con
+
+
+_DUCK_CON = None
+
+
+def _read_parquet_bbox(href: str, bbox: tuple, crs: str):
+    """Read a remote GeoParquet asset as a GeoDataFrame, pruned to ``bbox``.
+
+    The bbox predicate stays a plain column comparison so DuckDB can skip
+    non-overlapping row groups through Parquet statistics; the exact clip is the
+    caller's job (``_clip_to_aoi`` / a shapely filter).
+    """
+    import pandas as pd
+    import geopandas as gpd
+    from shapely import wkb
+
+    minx, miny, maxx, maxy = bbox
+    con = _duck_connection().cursor()
+    try:
+        desc = con.execute(f"DESCRIBE SELECT * FROM read_parquet('{href}')").df()
+        names = desc["column_name"].tolist()
+        geom_col = next((n for n, t in zip(names, desc["column_type"])
+                         if "GEOMETRY" in str(t).upper()), None)
+        if geom_col is None:
+            raise ValueError(f"[stac] no GEOMETRY column in {href} "
+                             f"(columns: {names})")
+        select = ", ".join(f'"{n}"' if n != geom_col else
+                           f'ST_AsWKB("{n}") AS "{n}"' for n in names)
+        where = ""
+        if "bbox" in names:  # struct(xmin, ymin, xmax, ymax) — pushable to the reader
+            where = (f"WHERE bbox.xmin <= {maxx} AND bbox.xmax >= {minx} "
+                     f"AND bbox.ymin <= {maxy} AND bbox.ymax >= {miny}")
+        df = con.execute(f"SELECT {select} FROM read_parquet('{href}') {where}").df()
+    finally:
+        con.close()
+
+    geoms = [wkb.loads(bytes(g)) for g in df.pop(geom_col)]
+    return gpd.GeoDataFrame(df, geometry=geoms, crs=crs or "EPSG:4326")
 
 
 def _cog_data_bands(items: list) -> list[str]:
@@ -446,6 +651,19 @@ class STACLayer(BaseLayer):
 
         for item in items:
             item.properties["geodatacatalog:layer_id"] = self.layer_id
+
+        # Vector collections (field boundaries, administrative polygons… shipped as
+        # GeoParquet/GeoJSON assets) skip the raster path entirely: they are read
+        # into a GeoDataFrame here, so the result is a normal vector layer.
+        vector = _vector_asset(items)
+        if vector is not None:
+            asset_key, fmt = vector
+            log.info(f"[{self.layer_id}] STAC vector asset '{asset_key}' ({fmt}) → GeoDataFrame")
+            gdf = await loop.run_in_executor(
+                None, self._read_vector_items, items, request, asset_key, fmt
+            )
+            return LayerResult(self.layer_id, LayerKind.VECTOR, gdf, request.crs,
+                               request.bbox, self.url)
 
         cloud_cov = float(items[0].properties.get("eo:cloud_cover", float("nan")))
         return LayerResult(self.layer_id, self.kind, items, request.crs,
@@ -995,7 +1213,12 @@ class STACLayer(BaseLayer):
         from shapely.geometry import mapping
 
         url = self.url.rstrip("/").removesuffix("/search")
-        catalog = pystac_client.Client.open(url, headers=self.auth.headers)
+        try:
+            catalog = pystac_client.Client.open(url, headers=self.auth.headers)
+            searchable = True
+        except Exception as e:  # ClientTypeError: a static Collection, not a Catalog
+            log.info(f"[{self.layer_id}] no STAC API at {url} ({e}) → static catalogue mode")
+            catalog, searchable = None, False
 
         # Candidate pool fetched from the STAC API, independent from the final item
         # count the caller wants (request.max_features): sort_by (cloud_cover, date)
@@ -1031,6 +1254,8 @@ class STACLayer(BaseLayer):
         def _search(params: dict) -> list:
             try:
                 return list(catalog.search(**params).items())
+            except _StacNotSearchable:
+                raise  # no ITEM_SEARCH conformance → caller falls back to static mode
             except _StacAPIError:
                 raise  # bubble up to the retry decorator
             except Exception as e:
@@ -1039,7 +1264,15 @@ class STACLayer(BaseLayer):
                 log.warning(f"[{self.layer_id}] STAC search failed ({e})")
                 return []
 
-        items = _search(search_params)
+        if not searchable:
+            return self._static_search(request)
+
+        try:
+            items = _search(search_params)
+        except _StacNotSearchable as e:
+            log.info(f"[{self.layer_id}] catalogue does not conform to ITEM_SEARCH "
+                     f"({e}) → static catalogue mode")
+            return self._static_search(request)
         # Annual/static products (ESA WorldCover, DEA crop_mask, WorldCereal…) have no
         # item inside a narrow date window → retry the full archive so they resolve
         # instead of failing with "no items". Truly temporal collections that have an
@@ -1075,6 +1308,76 @@ class STACLayer(BaseLayer):
             items = items[:request.max_features]
 
         return items
+
+    def _static_search(self, request: GeoRequest) -> list:
+        """Item search over a *static* STAC catalogue (a JSON tree, no STAC API).
+
+        Some publishers (Fields of the World on Source Cooperative, S3/GitHub-Pages
+        catalogues) ship ``catalog.json``/``collection.json``/``utmNN.json`` files
+        plus cloud-native data assets rather than a ``/search`` endpoint. Item
+        selection then happens client-side: every item of the collection is
+        walked (cached per catalogue href, so the 60-odd item documents are read
+        once per process) and kept only if its footprint intersects the request
+        AOI — cheap, since one item is one whole partition (UTM zone, tile…).
+        """
+        from shapely.geometry import box, shape
+
+        cat = _static_catalog(self.url.rstrip("/"))
+        candidates = _static_catalog_items(cat, self.product.collection)
+        if request.aoi_gdf is not None:
+            aoi_geom = request.aoi_gdf.to_crs("EPSG:4326").union_all()
+        else:
+            aoi_geom = box(*request.bbox)
+
+        kept = []
+        for item in candidates:
+            try:
+                if item.geometry and shape(item.geometry).intersects(aoi_geom):
+                    kept.append(item)
+            except Exception:
+                kept.append(item)
+        log.info(f"[{self.layer_id}] static catalogue: {len(kept)}/{len(candidates)} "
+                 f"item(s) intersect the AOI")
+        if request.max_features:
+            kept = kept[: request.max_features]
+        return kept
+
+    def _read_vector_items(self, items: list, request: GeoRequest,
+                           asset_key: str, fmt: str):
+        """Read the vector data assets of ``items`` as one clipped GeoDataFrame.
+
+        Used when a STAC item ships polygons (GeoParquet/GeoJSON) instead of a
+        raster: ``odc.stac.load`` cannot read those. GeoParquet is streamed with
+        DuckDB, pruned to the request bbox through the file's ``bbox`` column.
+        """
+        import geopandas as gpd
+        import pandas as pd
+        from shapely.geometry import box
+
+        frames = []
+        for item in items:
+            asset = item.assets[asset_key]
+            href = asset.href
+            if not href.startswith(("http://", "https://", "s3://", "file://")):
+                from urllib.parse import urljoin
+                href = urljoin(item.get_self_href() or self.url, href)
+            if fmt == "parquet":
+                crs = (item.properties or {}).get("proj:code") or "EPSG:4326"
+                frames.append(_read_parquet_bbox(href, request.bbox, crs))
+            else:  # GeoJSON / GeoJSON-seq
+                frames.append(gpd.read_file(href, bbox=request.bbox))
+        if not frames:
+            return gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")
+
+        gdf = frames[0] if len(frames) == 1 else pd.concat(frames, ignore_index=True)
+        gdf = gpd.GeoDataFrame(gdf, geometry="geometry", crs=frames[0].crs or "EPSG:4326")
+        if gdf.empty:
+            return gdf
+        gdf = gdf[gdf.intersects(box(*request.bbox))].reset_index(drop=True)
+        log.info(f"[{self.layer_id}] {len(gdf)} vector feature(s) from {len(items)} item(s)")
+        if request.crs and str(request.crs) != str(gdf.crs):
+            gdf = gdf.to_crs(request.crs)
+        return gdf
 
     def _validate_items(self, items: list, request: GeoRequest) -> list:
         from shapely.geometry import shape

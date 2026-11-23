@@ -69,7 +69,7 @@ Fetching "all the data over my area of interest" usually means juggling owslib, 
 The core installs with pip / [uv](https://docs.astral.sh/uv/):
 ```bash
 uv pip install .                      # core
-uv pip install ".[all]"               # + viz, jupyter, osm, s3, overture, netcdf
+uv pip install ".[all]"               # + viz, jupyter, osm, s3, overture, stac_vector, netcdf
 uv pip install ".[viz,jupyter]"       # or pick individual extras
 ```
 
@@ -88,6 +88,7 @@ Available extras:
 | `osm`      | `osmnx` (OpenStreetMap)                                           |
 | `s3`       | `boto3` (signed S3 downloads, e.g. Copernicus Data Space)         |
 | `overture` | `pmtiles`, `mapbox-vector-tile`, `mercantile`, `duckdb` (Overture) |
+| `stac_vector` | `duckdb` (STAC layers with GeoParquet assets, e.g. Fields of the World) |
 | `netcdf`   | `netcdf4`, `odc-algo`, `h5netcdf`, `fsspec[http]`, `s3fs`         |
 | `dev`      | `pytest`, `ruff`                                                  |
 

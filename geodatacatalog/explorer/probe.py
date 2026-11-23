@@ -27,6 +27,10 @@ def probe_url(source: Source) -> str:
         return test_url
     ep = source.endpoint.rstrip("/")
     if source.type == "stac":
+        # A static catalogue is a JSON document (catalog.json / collection.json) with
+        # no /collections API: probe the document itself.
+        if ep.lower().endswith(".json"):
+            return ep
         return f"{ep}/collections?limit=1"
     if source.type in ("wfs", "wms", "wcs", "wmts", "csw"):
         sep = "&" if "?" in ep else "?"
@@ -48,7 +52,7 @@ def _evaluate(source: Source, http_status: int, body: bytes) -> tuple[str, str]:
     head = body[:4096].decode("utf-8", errors="replace")
     if source.type == "stac":
         if "collections" in head or '"type"' in head:
-            return "ok", "STAC /collections OK"
+            return "ok", "STAC JSON OK"
         return "fail", "200 but no STAC JSON"
     if source.type in ("wfs", "wms", "wcs", "wmts", "csw"):
         if "Capabilities" in head:
