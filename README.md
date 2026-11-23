@@ -546,7 +546,15 @@ catalog.clear_cache("ign__communes")             # or clear_cache() for everythi
 
 ### Runtime settings — `geodatacatalog.config.yml`
 
-User-tunable knobs live in a YAML file at the **project root** (defaults shown; every key is optional). Point elsewhere with the `GEODATACATALOG_CONFIG` env var or `load_settings(path)` / `load_catalog(..., config_path=...)`:
+User-tunable knobs live in **one YAML file, the single source of truth** (defaults shown; every key is optional). It is looked up in this order, first match wins:
+
+1. an explicit path — `load_settings(path)` / `load_catalog(..., config_path=...)`
+2. `$GEODATACATALOG_CONFIG` (optional override, e.g. a file living elsewhere)
+3. `./geodatacatalog.config.yml` — the project root
+4. `~/geodatacatalog.config.yml` — the user's home, picked up from any directory (this is where `geodatacatalog config --init` writes an editable copy; no env var needed)
+5. the packaged `geodatacatalog.config.yml` shipped inside the wheel (built-in defaults)
+
+`geodatacatalog config` shows which file is currently in effect and the effective values; `geodatacatalog config --init [PATH]` writes an editable copy of the defaults (to `~/geodatacatalog.config.yml` unless PATH is given). A user file only overrides the keys it sets — the rest are merged over the packaged defaults.
 
 ```yaml
 catalog: ~/catalog.yml                   # default catalog for load_catalog() — visible in the home

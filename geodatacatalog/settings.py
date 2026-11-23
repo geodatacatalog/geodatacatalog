@@ -6,9 +6,12 @@ value: the file at the project root is also shipped inside the package
 base defaults. Lookup order for the *effective* settings:
 
 1. explicit ``path`` passed to :func:`load_settings` / ``config_path=``
-2. ``$GEODATACATALOG_CONFIG`` environment variable
+2. ``$GEODATACATALOG_CONFIG`` environment variable — optional override to
+   point at a file living somewhere else
 3. ``./geodatacatalog.config.yml`` in the current directory (project root)
-4. ``./geodatacatalog.yml`` (legacy name, still honoured)
+4. ``~/geodatacatalog.config.yml`` in the user's home — the global,
+   always-visible place for a pip-installed user (``geodatacatalog config
+   --init`` writes it there; no env var needed)
 5. the packaged ``geodatacatalog.config.yml`` (built-in defaults)
 
 A user file only needs to override the keys it changes — missing keys are
@@ -28,13 +31,13 @@ import yaml
 
 log = logging.getLogger(__name__)
 
-#: Config file name looked up in the current working directory.
+#: Config file name looked up in the current working directory (project root).
 DEFAULT_CONFIG_NAME = "geodatacatalog.config.yml"
 
-#: Previous config file name, still honoured as a fallback.
-LEGACY_CONFIG_NAME = "geodatacatalog.yml"
+#: Global user config, looked up in the home directory (~) from any cwd.
+USER_CONFIG_PATH = "~/geodatacatalog.config.yml"
 
-#: Environment variable pointing at an alternative config file.
+#: Environment variable pointing at the user's editable config file.
 CONFIG_ENV_VAR = "GEODATACATALOG_CONFIG"
 
 #: Name of the packaged default config file (shipped inside the wheel).
@@ -151,34 +154,83 @@ class Settings:
         return cls(**_normalise(merged))
 
 
-def load_settings(path: str | Path | None = None) -> Settings:
-    """Load settings from a YAML file, merged over the packaged defaults.
-
-    Resolution order: explicit ``path`` → ``$GEODATACATALOG_CONFIG`` →
-    ``./geodatacatalog.config.yml`` (then the legacy ``./geodatacatalog.yml``)
-    in the current directory → the packaged ``geodatacatalog.config.yml``.
-    A missing default file is not an error; a missing *explicit* file is.
-    """
+def _candidate_paths(path: str | Path | None) -> list[Path]:
+    """Config file candidates, in priority order (explicit path first)."""
     candidates: list[Path] = []
     if path is not None:
         candidates.append(Path(path))
     env = os.environ.get(CONFIG_ENV_VAR)
     if env:
         candidates.append(Path(env))
-    candidates.append(Path.cwd() / DEFAULT_CONFIG_NAME)
-    candidates.append(Path.cwd() / LEGACY_CONFIG_NAME)
+    candidates.append(Path.cwd() / DEFAULT_CONFIG_NAME)          # project root
+    candidates.append(Path(os.path.expanduser(USER_CONFIG_PATH)))  # user home
+    return candidates
 
-    for candidate in candidates:
+
+def packaged_config_path() -> Path:
+    """Filesystem path of the packaged default config (inside the wheel, or the
+    repo root in a source checkout)."""
+    try:
+        ref = importlib.resources.files("geodatacatalog").joinpath(PACKAGED_CONFIG_NAME)
+        p = Path(str(ref))
+        if p.is_file():
+            return p
+    except (OSError, ImportError, ValueError):
+        pass
+    return Path(__file__).resolve().parent.parent / PACKAGED_CONFIG_NAME
+
+
+def resolve_config_path(path: str | Path | None = None) -> Path:
+    """The config file ``load_settings`` would actually read for this process.
+
+    Order: explicit ``path`` → ``$GEODATACATALOG_CONFIG`` →
+    ``./geodatacatalog.config.yml`` → ``~/geodatacatalog.config.yml`` → the
+    packaged default. Tells the user exactly which file to edit.
+    """
+    for candidate in _candidate_paths(path):
+        if candidate.is_file():
+            return candidate
+        if path is not None and candidate == Path(path):
+            raise FileNotFoundError(f"config file not found: {path}")
+    return packaged_config_path()
+
+
+def materialize_config(dest: str | Path | None = None, force: bool = False) -> Path:
+    """Write an editable copy of the packaged default config to ``dest``.
+
+    ``dest`` defaults to ``~/geodatacatalog.config.yml`` — the global,
+    home-visible file picked up from any working directory (pass e.g.
+    ``./geodatacatalog.config.yml`` for a per-project config instead). No
+    environment variable is needed; ``$GEODATACATALOG_CONFIG`` remains an
+    optional override for files living elsewhere.
+    """
+    dest = Path(dest) if dest is not None else Path(os.path.expanduser(USER_CONFIG_PATH))
+    if dest.exists() and not force:
+        raise FileExistsError(f"{dest} already exists — pass force=True to overwrite")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(packaged_config_path().read_text(encoding="utf-8"), encoding="utf-8")
+    return dest
+
+
+def load_settings(path: str | Path | None = None) -> Settings:
+    """Load settings from a YAML file, merged over the packaged defaults.
+
+    Resolution order: explicit ``path`` → ``$GEODATACATALOG_CONFIG`` →
+    ``./geodatacatalog.config.yml`` → ``~/geodatacatalog.config.yml`` → the
+    packaged ``geodatacatalog.config.yml``. A missing default file is not an
+    error; a missing *explicit* file is.
+    """
+    for candidate in _candidate_paths(path):
         if not candidate.is_file():
             if path is not None and candidate == Path(path):
-                raise FileNotFoundError(f"settings file not found: {path}")
+                raise FileNotFoundError(f"config file not found: {path}")
             continue
         with open(candidate, encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
         if not isinstance(data, dict):
             raise TypeError(f"{candidate}: expected a YAML mapping at the top level")
         return Settings.from_dict(data)
-    # No user file: the packaged geodatacatalog.config.yml alone.
+    # No user file anywhere: the packaged geodatacatalog.config.yml alone.
     return Settings.from_dict({})
 
 

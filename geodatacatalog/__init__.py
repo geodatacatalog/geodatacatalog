@@ -19,7 +19,7 @@ from .catalog import GeoDataCatalog, LayerSelection
 from .config import load_catalog
 from .request import GeoRequest
 from .results import CatalogResults
-from .settings import Settings, load_settings
+from .settings import Settings, load_settings, materialize_config, resolve_config_path
 
 __version__ = "0.1.0"
 
@@ -32,8 +32,10 @@ __all__ = [
     "LayerResult",
     "LayerSelection",
     "Settings",
+    "__version__",
     "geocode_aoi",
     "load_catalog",
     "load_settings",
-    "__version__",
+    "materialize_config",
+    "resolve_config_path",
 ]

@@ -9,6 +9,7 @@ Commands:
     preview       fetch one layer on a small bbox → Folium HTML map
     add           add source layers to a catalog.yml (created if missing)
     init-catalog  generate a catalog.yml from a thematic search
+    config        show the effective settings and their file; --init writes an editable copy
 """
 from __future__ import annotations
 
@@ -263,6 +264,45 @@ def cmd_init_catalog(args) -> int:
     return 0
 
 
+def cmd_config(args) -> int:
+    """Show the effective settings and which file they come from; --init writes
+    an editable copy of the packaged default (to ~/geodatacatalog.config.yml
+    unless a PATH is given)."""
+    from dataclasses import fields as _fields
+
+    from ..settings import (
+        load_settings,
+        materialize_config,
+        packaged_config_path,
+        resolve_config_path,
+    )
+
+    if args.init is not None:
+        dest = materialize_config(args.init or None, force=args.force)
+        print(f"default config written → {dest}")
+        print("Edit it there; it is picked up automatically from any directory.")
+        print("(Optional: point $GEODATACATALOG_CONFIG at a file living elsewhere.)")
+        return 0
+
+    import yaml
+
+    path = resolve_config_path(args.file)
+    st = load_settings(args.file)
+    packaged = packaged_config_path().resolve()
+    try:
+        origin = "packaged default (inside the installed package)" if path.resolve() == packaged else "user file"
+    except OSError:
+        origin = "user file"
+    print(f"config file : {path}   [{origin}]")
+    if origin.startswith("packaged"):
+        print("tip: `geodatacatalog config --init` writes an editable copy "
+              "to ~/geodatacatalog.config.yml")
+    print("\neffective settings:")
+    print(yaml.safe_dump({f.name: getattr(st, f.name) for f in _fields(st)},
+                         sort_keys=False, allow_unicode=True))
+    return 0
+
+
 def cmd_discover(args) -> int:
     from .discover import discover
 
@@ -457,6 +497,15 @@ def build_parser() -> argparse.ArgumentParser:
                    help="also include sources whose last check failed")
     p.add_argument("-o", "--output", default="catalog.yml")
     p.set_defaults(func=cmd_init_catalog)
+
+    p = sub.add_parser("config", help="show the effective settings + which file they come from")
+    p.add_argument("--file", default=None, help="inspect this config file instead")
+    p.add_argument("--init", nargs="?", const="", default=None, metavar="PATH",
+                   help="write an editable copy of the default config to PATH "
+                        "(default: ~/geodatacatalog.config.yml)")
+    p.add_argument("--force", action="store_true",
+                   help="with --init: overwrite an existing file")
+    p.set_defaults(func=cmd_config)
 
     def _catalog_opts(par):
         par.add_argument("catalog", nargs="?", default=None,

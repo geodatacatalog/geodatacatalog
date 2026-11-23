@@ -24,6 +24,7 @@ from geodatacatalog.settings import (
     _packaged_defaults,
     load_settings,
     parse_size,
+    resolve_config_path,
 )
 
 # --- settings YAML --------------------------------------------------------
@@ -79,11 +80,82 @@ def test_load_settings_missing_explicit_path_raises(tmp_path):
         load_settings(tmp_path / "nope.yml")
 
 
-def test_legacy_config_name_still_found(tmp_path, monkeypatch):
+def test_home_config_is_found_from_any_cwd(tmp_path, monkeypatch):
+    # A pip-installed user edits ~/geodatacatalog.config.yml once — no env var
+    # needed; it is picked up from any working directory.
     monkeypatch.delenv("GEODATACATALOG_CONFIG", raising=False)
-    (tmp_path / "geodatacatalog.yml").write_text("cache_ttl: 77\n", encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "geodatacatalog.config.yml").write_text("cache_ttl: 77\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    workdir = tmp_path / "some_project"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+    st = load_settings()
+    assert st.cache_ttl == 77
+    assert resolve_config_path() == home / "geodatacatalog.config.yml"
+
+
+def test_project_config_wins_over_home(tmp_path, monkeypatch):
+    monkeypatch.delenv("GEODATACATALOG_CONFIG", raising=False)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "geodatacatalog.config.yml").write_text("cache_ttl: 77\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "geodatacatalog.config.yml").write_text("cache_ttl: 42\n", encoding="utf-8")
+    monkeypatch.chdir(proj)
+    assert load_settings().cache_ttl == 42
+    assert resolve_config_path() == proj / "geodatacatalog.config.yml"
+
+
+def test_env_var_is_an_optional_override(tmp_path, monkeypatch):
+    monkeypatch.delenv("GEODATACATALOG_CONFIG", raising=False)
+    elsewhere = tmp_path / "elsewhere.yml"
+    elsewhere.write_text("cache_ttl: 5\n", encoding="utf-8")
+    monkeypatch.setenv("GEODATACATALOG_CONFIG", str(elsewhere))
+    monkeypatch.chdir(tmp_path)  # no local config file
+    assert load_settings().cache_ttl == 5
+    assert resolve_config_path() == elsewhere
+
+
+def test_resolve_config_path_falls_back_to_packaged(tmp_path, monkeypatch):
+    monkeypatch.delenv("GEODATACATALOG_CONFIG", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))  # no home config either
     monkeypatch.chdir(tmp_path)
-    assert load_settings().cache_ttl == 77
+    from geodatacatalog.settings import packaged_config_path
+    assert resolve_config_path() == packaged_config_path()
+    assert load_settings().cache_ttl == Settings().cache_ttl  # packaged defaults
+
+
+def test_materialize_config_writes_editable_copy(tmp_path, monkeypatch):
+    from geodatacatalog.settings import materialize_config, packaged_config_path
+    monkeypatch.delenv("GEODATACATALOG_CONFIG", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    dest = materialize_config()  # defaults to ~/geodatacatalog.config.yml
+    assert dest == tmp_path / "home" / "geodatacatalog.config.yml"
+    assert dest.read_text(encoding="utf-8") == packaged_config_path().read_text(encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        materialize_config()
+    materialize_config(force=True)  # overwrite is explicit
+    custom = materialize_config(tmp_path / "proj" / "geodatacatalog.config.yml")
+    assert custom.is_file()
+
+
+def test_cli_config_init_and_show(tmp_path, monkeypatch, capsys):
+    from geodatacatalog.explorer.cli import main
+    monkeypatch.delenv("GEODATACATALOG_CONFIG", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    assert main(["config", "--init"]) == 0
+    out = capsys.readouterr().out
+    assert "geodatacatalog.config.yml" in out
+    assert (tmp_path / "home" / "geodatacatalog.config.yml").is_file()
+    assert main(["config"]) == 0
+    out = capsys.readouterr().out
+    assert "config file" in out and "cache_ttl" in out
 
 
 def test_catalog_reads_settings_from_project_root(tmp_path, monkeypatch):
