@@ -461,7 +461,7 @@ def build_parser() -> argparse.ArgumentParser:
     def _catalog_opts(par):
         par.add_argument("catalog", nargs="?", default=None,
                          help="path to the catalog YAML (default: the `catalog` setting "
-                              "of geodatacatalog.config.yml, ~/.geodatacatalog/catalog.yml)")
+                              "of geodatacatalog.config.yml, ~/catalog.yml)")
         par.add_argument("--cache-dir", default=None,
                          help="disk cache directory (default: the `cache_dir` setting, "
                               "~/.geodatacatalog/cache)")

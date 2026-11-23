@@ -9,7 +9,7 @@ defaults below.
 
 Example ``geodatacatalog.config.yml``::
 
-    catalog: ~/.geodatacatalog/catalog.yml   # default catalog for load_catalog()
+    catalog: ~/catalog.yml                   # default catalog for load_catalog()
     cache_dir: ~/.geodatacatalog/cache       # default disk-cache directory
     cache_ttl: 604800        # disk-cache TTL in seconds (default: 7 days)
     cache_size_limit: 10GiB  # disk-cache ceiling; entries are culled beyond it
@@ -36,8 +36,9 @@ LEGACY_CONFIG_NAME = "geodatacatalog.yml"
 #: Environment variable pointing at an alternative config file.
 CONFIG_ENV_VAR = "GEODATACATALOG_CONFIG"
 
-#: Default locations, under the user's home directory.
-DEFAULT_CATALOG = "~/.geodatacatalog/catalog.yml"
+#: Default locations. The catalog lives directly in the home directory so the
+#: user sees and edits it; the cache stays in a dot-directory (it is bulky).
+DEFAULT_CATALOG = "~/catalog.yml"
 DEFAULT_CACHE_DIR = "~/.geodatacatalog/cache"
 
 _SIZE_SUFFIXES = {
@@ -66,7 +67,7 @@ class Settings:
 
     Attributes:
         catalog: Default catalog file used by ``load_catalog()`` when no path
-            is given (default: ``~/.geodatacatalog/catalog.yml``).
+            is given (default: ``~/catalog.yml``, directly visible in the home).
         cache_dir: Default disk-cache directory (default:
             ``~/.geodatacatalog/cache``). ``~`` is expanded to the user home.
         cache_ttl: Disk-cache time-to-live in seconds (default 7 days).

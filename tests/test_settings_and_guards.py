@@ -49,7 +49,9 @@ def test_load_settings_from_yaml(tmp_path):
 def test_default_paths_live_in_home():
     import os
     st = Settings()
-    assert st.catalog == os.path.expanduser("~/.geodatacatalog/catalog.yml")
+    # The catalog sits directly in the home so the user sees and edits it;
+    # the (bulky) cache stays in a dot-directory.
+    assert st.catalog == os.path.expanduser("~/catalog.yml")
     assert st.cache_dir == os.path.expanduser("~/.geodatacatalog/cache")
 
 

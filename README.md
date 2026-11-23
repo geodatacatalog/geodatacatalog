@@ -549,7 +549,7 @@ catalog.clear_cache("ign__communes")             # or clear_cache() for everythi
 User-tunable knobs live in a YAML file at the **project root** (defaults shown; every key is optional). Point elsewhere with the `GEODATACATALOG_CONFIG` env var or `load_settings(path)` / `load_catalog(..., config_path=...)`:
 
 ```yaml
-catalog: ~/.geodatacatalog/catalog.yml   # default catalog for load_catalog()
+catalog: ~/catalog.yml                   # default catalog for load_catalog() — visible in the home
 cache_dir: ~/.geodatacatalog/cache       # default disk-cache directory
 cache_ttl: 604800        # disk-cache TTL in seconds (7 days)
 cache_size_limit: 10GiB  # disk-cache ceiling; entries are culled beyond this
@@ -561,7 +561,7 @@ retry_attempts: 4        # retries on timeout/connection errors and HTTP 429/5xx
 retry_delay: 2.0         # delay before the first retry (s), exponential backoff
 ```
 
-So `load_catalog()` with no argument loads `~/.geodatacatalog/catalog.yml` into `~/.geodatacatalog/cache`. Constructor arguments (`cache_ttl=`, `max_workers=`…) and CLI flags (`geodatacatalog fetch <catalog> --cache-dir …`) still override the file.
+So `load_catalog()` with no argument loads `~/catalog.yml` into `~/.geodatacatalog/cache`. Constructor arguments (`cache_ttl=`, `max_workers=`…) and CLI flags (`geodatacatalog fetch <catalog> --cache-dir …`) still override the file.
 
 To diagnose performance, a profiling script is included:
 

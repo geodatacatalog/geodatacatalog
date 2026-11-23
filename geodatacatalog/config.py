@@ -288,7 +288,7 @@ def load_catalog(
     Args:
         path: Path to the provider YAML file (see ``catalog.yml`` for the
             format). Default: the ``catalog`` setting of
-            ``geodatacatalog.config.yml`` (``~/.geodatacatalog/catalog.yml``).
+            ``geodatacatalog.config.yml`` (``~/catalog.yml``).
         cache_dir: Directory of the disk cache (SQLite + GeoTIFF files).
             Default: the ``cache_dir`` setting (``~/.geodatacatalog/cache``).
         cache_ttl: Cache time-to-live in seconds (settings default: 7 days).

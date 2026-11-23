@@ -2,7 +2,7 @@
 # Every key is optional; the values below are the built-in defaults.
 # Point elsewhere with the GEODATACATALOG_CONFIG env var or load_settings(path).
 
-catalog: ~/.geodatacatalog/catalog.yml  # default catalog for load_catalog()
+catalog: ~/catalog.yml                  # default catalog for load_catalog() — kept visible in the home
 cache_dir: ~/.geodatacatalog/cache      # default disk-cache directory
 cache_ttl: 604800        # disk-cache TTL in seconds (7 days)
 cache_size_limit: 10GiB  # disk-cache ceiling; entries are culled beyond this
