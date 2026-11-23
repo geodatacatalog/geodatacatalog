@@ -101,7 +101,7 @@ OGC WFS (with a slow first GetCapabilities):
   name: My WFS
   type: wfs
   endpoint: https://example.org/geoserver/wfs
-  coverage: france
+  coverage: global
   themes: [water]
   auth: none
   test: {layer: ns:layer_name}

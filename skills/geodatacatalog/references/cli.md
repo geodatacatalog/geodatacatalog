@@ -59,16 +59,16 @@ Generated blocks are validated with `load_catalog()` before being written.
 ### `init-catalog` — full catalog from a theme
 ```
 geodatacatalog init-catalog --theme <theme> -o ~/catalog.yml
-geodatacatalog init-catalog --theme forest --coverage france -o catalog.yml
+geodatacatalog init-catalog --theme <theme> --coverage <scope> -o ~/catalog.yml
 ```
-Options: `--theme` (repeatable), `--coverage`, `--include-failing`, `-o/--output` (default `catalog.yml`).
+Options: `--theme` (repeatable), `--coverage <scope>`, `--include-failing`, `-o/--output`.
 
 ### `preview` — fetch one layer on a small bbox → Folium HTML
 ```
 geodatacatalog preview <source_id> <layer> --bbox <minx,miny,maxx,maxy> --open
-geodatacatalog preview earth_search S2_L2A --datetime 2024-06-01/2024-08-31 -o preview.html
+geodatacatalog preview <source_id> <layer> --datetime <YYYY-MM-DD/YYYY-MM-DD> -o preview.html
 ```
-Options: `source`, `layer`, `--bbox` (default Toulouse `1.40,43.55,1.50,43.65`), `--datetime`,
+Options: `source`, `layer`, `--bbox` (a small default test extent is used when omitted), `--datetime`,
 `-o/--output` (default `preview.html`), `--open`.
 
 ### `check` / `md` — health-check the registry
@@ -125,7 +125,7 @@ geodatacatalog fetch catalog.yml --aoi zones.geojson --datetime 2024-06-01/2024-
 ```
 Options:
 - `-l/--layer` (repeatable; default: all layers)
-- `--bbox minx,miny,maxx,maxy` (EPSG:4326, default Toulouse)
+- `--bbox minx,miny,maxx,maxy` (EPSG:4326; a small default test extent is used when omitted)
 - `--aoi <vector file>` (geojson/gpkg; overrides `--bbox`, enables clipping)
 - `--datetime` (e.g. `2024-06-01/2024-08-31`)
 - `--crs` (default `EPSG:3857`), `--resolution` (m/pixel, raster)
