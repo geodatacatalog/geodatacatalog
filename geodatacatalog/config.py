@@ -290,9 +290,11 @@ def load_catalog(
             format). Default: the ``catalog`` setting of
             ``geodatacatalog.config.yml`` (``~/catalog.yml``).
         cache_dir: Directory of the disk cache (SQLite + GeoTIFF files).
-            Default: the ``cache_dir`` setting (``~/.geodatacatalog/cache``).
-        cache_ttl: Cache time-to-live in seconds (settings default: 7 days).
-        max_workers: Maximum concurrent HTTP connections (settings default: 4).
+            Default: the ``cache_dir`` setting of ``geodatacatalog.config.yml``.
+        cache_ttl: Cache time-to-live in seconds. Default: the ``cache_ttl``
+            setting of ``geodatacatalog.config.yml``.
+        max_workers: Maximum concurrent HTTP connections. Default: the
+            ``max_workers`` setting of ``geodatacatalog.config.yml``.
         plugin_search_dirs: Extra directories to look up ``<name>.py`` plugin
             modules. The directory of the YAML file is always searched.
         settings: Explicit :class:`Settings`; by default they are loaded from

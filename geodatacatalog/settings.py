@@ -1,33 +1,34 @@
-"""User-tunable runtime settings, optionally externalised in a YAML file.
+"""User-tunable runtime settings, externalised in YAML — never hard-coded here.
 
-By default GeoDataCatalog looks for ``geodatacatalog.config.yml`` in the
-current working directory (i.e. the project root when running a script or
-notebook from there); the ``GEODATACATALOG_CONFIG`` environment variable can
-point at another file, and an explicit path can be passed to
-:func:`load_settings`. Every key is optional — missing keys fall back to the
-defaults below.
+``geodatacatalog.config.yml`` is the single source of truth for every default
+value: the file at the project root is also shipped inside the package
+(``geodatacatalog/geodatacatalog.config.yml`` in the wheel) and read as the
+base defaults. Lookup order for the *effective* settings:
 
-Example ``geodatacatalog.config.yml``::
+1. explicit ``path`` passed to :func:`load_settings` / ``config_path=``
+2. ``$GEODATACATALOG_CONFIG`` environment variable
+3. ``./geodatacatalog.config.yml`` in the current directory (project root)
+4. ``./geodatacatalog.yml`` (legacy name, still honoured)
+5. the packaged ``geodatacatalog.config.yml`` (built-in defaults)
 
-    catalog: ~/catalog.yml                   # default catalog for load_catalog()
-    cache_dir: ~/.geodatacatalog/cache       # default disk-cache directory
-    cache_ttl: 604800        # disk-cache TTL in seconds (default: 7 days)
-    cache_size_limit: 10GiB  # disk-cache ceiling; entries are culled beyond it
-    max_workers: 4           # max concurrent layers / HTTP connections
-    http_timeout: 60         # per-request HTTP timeout, seconds
-    max_tiles: 4096          # WMTS/XYZ mosaic ceiling in tiles (zoom auto-reduced beyond)
-    max_pixels: 50000000     # WMS GetMap ceiling in pixels (image capped beyond)
-    retry_attempts: 4        # network retries on timeout/429/5xx, exponential backoff
-    retry_delay: 2.0         # delay before the first retry, seconds
+A user file only needs to override the keys it changes — missing keys are
+merged over the packaged defaults. See the repo-root
+``geodatacatalog.config.yml`` for the documented list of keys.
 """
 from __future__ import annotations
 
+import importlib.resources
+import logging
 import os
 from dataclasses import dataclass, fields
 from functools import lru_cache
 from pathlib import Path
 
-#: Default config file name, looked up in the current working directory.
+import yaml
+
+log = logging.getLogger(__name__)
+
+#: Config file name looked up in the current working directory.
 DEFAULT_CONFIG_NAME = "geodatacatalog.config.yml"
 
 #: Previous config file name, still honoured as a fallback.
@@ -36,10 +37,8 @@ LEGACY_CONFIG_NAME = "geodatacatalog.yml"
 #: Environment variable pointing at an alternative config file.
 CONFIG_ENV_VAR = "GEODATACATALOG_CONFIG"
 
-#: Default locations. The catalog lives directly in the home directory so the
-#: user sees and edits it; the cache stays in a dot-directory (it is bulky).
-DEFAULT_CATALOG = "~/catalog.yml"
-DEFAULT_CACHE_DIR = "~/.geodatacatalog/cache"
+#: Name of the packaged default config file (shipped inside the wheel).
+PACKAGED_CONFIG_NAME = "geodatacatalog.config.yml"
 
 _SIZE_SUFFIXES = {
     "kib": 1024, "mib": 1024**2, "gib": 1024**3, "tib": 1024**4,
@@ -61,18 +60,58 @@ def parse_size(value) -> int:
     return int(float(s))
 
 
+@lru_cache(maxsize=1)
+def _packaged_defaults() -> dict:
+    """The default settings, read from the packaged ``geodatacatalog.config.yml``.
+
+    Single source of truth: no default value is hard-coded in Python. In a
+    wheel the file is a package resource; in a source checkout it sits at the
+    repository root (one level above this module).
+    """
+    try:
+        ref = importlib.resources.files("geodatacatalog").joinpath(PACKAGED_CONFIG_NAME)
+        if ref.is_file():
+            return yaml.safe_load(ref.read_text(encoding="utf-8")) or {}
+    except (OSError, ImportError, ValueError) as e:
+        log.debug("packaged config resource unavailable (%s) — trying the repo root", e)
+    root_copy = Path(__file__).resolve().parent.parent / PACKAGED_CONFIG_NAME
+    if root_copy.is_file():
+        return yaml.safe_load(root_copy.read_text(encoding="utf-8")) or {}
+    raise FileNotFoundError(
+        f"packaged default config '{PACKAGED_CONFIG_NAME}' not found — reinstall the package"
+    )
+
+
+def _normalise(data: dict) -> dict:
+    """Normalise a raw settings mapping (parse human-readable sizes, expand ~)."""
+    out = dict(data or {})
+    if "cache_size_limit" in out:
+        out["cache_size_limit"] = parse_size(out["cache_size_limit"])
+    for path_key in ("catalog", "cache_dir"):
+        if path_key in out:
+            out[path_key] = os.path.expanduser(str(out[path_key]))
+    return out
+
+
+#: Default values for every Settings field, read once from the packaged YAML.
+#: This is the single source of truth — no default is hard-coded below.
+_DEFAULTS: dict = _normalise(_packaged_defaults())
+
+
 @dataclass
 class Settings:
     """Runtime knobs shared by the catalog and every layer.
 
+    Field defaults come from the packaged ``geodatacatalog.config.yml``
+    (``_DEFAULTS``) — they are not duplicated as literals here.
+
     Attributes:
         catalog: Default catalog file used by ``load_catalog()`` when no path
-            is given (default: ``~/catalog.yml``, directly visible in the home).
-        cache_dir: Default disk-cache directory (default:
-            ``~/.geodatacatalog/cache``). ``~`` is expanded to the user home.
-        cache_ttl: Disk-cache time-to-live in seconds (default 7 days).
-        cache_size_limit: Disk-cache ceiling in bytes (default 10 GiB); the
-            cache is culled beyond this so it cannot fill the disk.
+            is given (``~/catalog.yml`` — visible in the home directory).
+        cache_dir: Default disk-cache directory (``~/.geodatacatalog/cache``).
+        cache_ttl: Disk-cache time-to-live in seconds.
+        cache_size_limit: Disk-cache ceiling in bytes; the cache is culled
+            beyond this so it cannot fill the disk.
         max_workers: Max concurrent layers / HTTP connections.
         http_timeout: Per-request HTTP timeout in seconds (async session).
         user_agent: User-Agent header sent to data servers.
@@ -85,47 +124,41 @@ class Settings:
         retry_delay: Delay before the first retry, in seconds.
     """
 
-    catalog: str = DEFAULT_CATALOG
-    cache_dir: str = DEFAULT_CACHE_DIR
-    cache_ttl: int = 7 * 86400
-    cache_size_limit: int = 10 * 1024**3
-    max_workers: int = 4
-    http_timeout: int = 60
-    user_agent: str = "geodatacatalog (https://pypi.org/project/geodatacatalog/)"
-    max_tiles: int = 4096
-    max_pixels: int = 50_000_000
-    retry_attempts: int = 4
-    retry_delay: float = 2.0
-
-    def __post_init__(self):
-        # Paths may carry a leading ~ — expand it to the user's home.
-        self.catalog = os.path.expanduser(self.catalog)
-        self.cache_dir = os.path.expanduser(self.cache_dir)
+    catalog: str = _DEFAULTS["catalog"]
+    cache_dir: str = _DEFAULTS["cache_dir"]
+    cache_ttl: int = _DEFAULTS["cache_ttl"]
+    cache_size_limit: int = _DEFAULTS["cache_size_limit"]
+    max_workers: int = _DEFAULTS["max_workers"]
+    http_timeout: int = _DEFAULTS["http_timeout"]
+    user_agent: str = _DEFAULTS["user_agent"]
+    max_tiles: int = _DEFAULTS["max_tiles"]
+    max_pixels: int = _DEFAULTS["max_pixels"]
+    retry_attempts: int = _DEFAULTS["retry_attempts"]
+    retry_delay: float = _DEFAULTS["retry_delay"]
 
     @classmethod
     def from_dict(cls, data: dict) -> Settings:
-        """Build from a YAML mapping; unknown keys are ignored, sizes may be human-readable."""
+        """Build from a YAML mapping, merged over the packaged defaults.
+
+        Unknown keys are ignored; sizes may be human-readable (``10GiB``);
+        ``~`` in paths is expanded to the user's home.
+        """
         known = {f.name for f in fields(cls)}
-        kwargs = {}
+        merged = dict(_packaged_defaults())
         for key, value in (data or {}).items():
-            if key not in known:
-                continue
-            if key == "cache_size_limit":
-                value = parse_size(value)
-            kwargs[key] = value
-        return cls(**kwargs)
+            if key in known:
+                merged[key] = value
+        return cls(**_normalise(merged))
 
 
 def load_settings(path: str | Path | None = None) -> Settings:
-    """Load settings from a YAML file, falling back to defaults when absent.
+    """Load settings from a YAML file, merged over the packaged defaults.
 
     Resolution order: explicit ``path`` → ``$GEODATACATALOG_CONFIG`` →
     ``./geodatacatalog.config.yml`` (then the legacy ``./geodatacatalog.yml``)
-    in the current directory → built-in defaults. A missing default file is
-    not an error; a missing *explicit* file is.
+    in the current directory → the packaged ``geodatacatalog.config.yml``.
+    A missing default file is not an error; a missing *explicit* file is.
     """
-    import yaml
-
     candidates: list[Path] = []
     if path is not None:
         candidates.append(Path(path))
@@ -145,7 +178,8 @@ def load_settings(path: str | Path | None = None) -> Settings:
         if not isinstance(data, dict):
             raise TypeError(f"{candidate}: expected a YAML mapping at the top level")
         return Settings.from_dict(data)
-    return Settings()
+    # No user file: the packaged geodatacatalog.config.yml alone.
+    return Settings.from_dict({})
 
 
 @lru_cache(maxsize=1)

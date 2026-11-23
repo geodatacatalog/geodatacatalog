@@ -18,7 +18,13 @@ from geodatacatalog.layers.wfs import WFSLayer
 from geodatacatalog.layers.wms import WMSLayer
 from geodatacatalog.layers.wmts import WMTSLayer
 from geodatacatalog.results import _clip_to_aoi
-from geodatacatalog.settings import Settings, load_settings, parse_size
+from geodatacatalog.settings import (
+    _DEFAULTS,
+    Settings,
+    _packaged_defaults,
+    load_settings,
+    parse_size,
+)
 
 # --- settings YAML --------------------------------------------------------
 
@@ -30,7 +36,15 @@ def test_parse_size():
     assert parse_size("1_000_000") == 1_000_000
 
 
-def test_load_settings_from_yaml(tmp_path):
+def test_defaults_come_only_from_the_packaged_yaml():
+    # Single source of truth: the packaged geodatacatalog.config.yml. No value
+    # is hard-coded in settings.py — Settings() must equal the packaged YAML.
+    raw = _packaged_defaults()
+    assert _DEFAULTS["cache_ttl"] == raw["cache_ttl"]
+    assert Settings() == Settings.from_dict({}) == Settings.from_dict(raw)
+
+
+def test_load_settings_from_yaml_merges_over_packaged_defaults(tmp_path):
     p = tmp_path / "geodatacatalog.config.yml"
     p.write_text(
         "catalog: ./my_catalog.yml\ncache_dir: ./my_cache\n"
@@ -43,14 +57,19 @@ def test_load_settings_from_yaml(tmp_path):
     assert st.cache_ttl == 60
     assert st.cache_size_limit == 2 * 1024**3
     assert st.max_tiles == 16
-    assert st.max_workers == 4  # untouched keys keep their defaults
+    # Untouched keys are inherited from the packaged YAML, not from Python literals.
+    assert st.max_workers == Settings().max_workers
+    assert st.user_agent == Settings().user_agent
 
 
 def test_default_paths_live_in_home():
     import os
-    st = Settings()
     # The catalog sits directly in the home so the user sees and edits it;
-    # the (bulky) cache stays in a dot-directory.
+    # the (bulky) cache stays in a dot-directory. Values come from the YAML.
+    raw = _packaged_defaults()
+    assert raw["catalog"] == "~/catalog.yml"
+    assert raw["cache_dir"] == "~/.geodatacatalog/cache"
+    st = Settings()
     assert st.catalog == os.path.expanduser("~/catalog.yml")
     assert st.cache_dir == os.path.expanduser("~/.geodatacatalog/cache")
 

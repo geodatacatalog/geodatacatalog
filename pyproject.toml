@@ -77,6 +77,10 @@ Issues = "https://github.com/tduval/geodatacatalog/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["geodatacatalog"]
+# Ship the default settings file inside the package so the YAML at the repo
+# root stays the single source of truth for every default value.
+[tool.hatch.build.targets.wheel.force-include]
+"geodatacatalog.config.yml" = "geodatacatalog/geodatacatalog.config.yml"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
