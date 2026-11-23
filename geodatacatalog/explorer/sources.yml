@@ -2680,8 +2680,8 @@
     by , / | (any-of, e.g. amenity=school,amenity=university). A tag filter alone matches EVERY feature with that
     tag in the AOI — append ;name=<text> to match a SINGLE named feature instead (e.g. waterway=river;name=Nile).
     Query per AOI/region (a planet-wide request times out). See the OSM wiki Map Features for every available key/value.
-    Public instances are often saturated: the plugin fails over across api_endpoints / the built-in mirrors
-    (kumi, private.coffee, osm.ch) and remembers the one that answered (endpoint_ttl).'
+    Public instances are often saturated: the plugin fails over across api_endpoints / the built-in mirrors (kumi,
+    private.coffee, osm.ch) and remembers the one that answered (endpoint_ttl).'
   summary: Query any OpenStreetMap tag/feature worldwide via Overpass QL.
   status:
     state: ok
@@ -4108,10 +4108,10 @@
       limit_param: resultRecordCount
       page_size: 750
       max_records: 5000
-  notes: Global river-basin / watershed polygons (HydroBASINS sub-basins) carrying WRI Aqueduct 4.0
-    water-risk indicators (baseline water stress, drought risk, riverine/coastal flood risk...) per sub-basin,
-    served as an ArcGIS FeatureServer (f=geojson). Useful worldwide for « bassin versant / watershed / cuenca »
-    AOIs — no basin-name field, so select the polygon containing a point or covering the bbox.
+  notes: Global river-basin / watershed polygons (HydroBASINS sub-basins) carrying WRI Aqueduct 4.0 water-risk indicators
+    (baseline water stress, drought risk, riverine/coastal flood risk...) per sub-basin, served as an ArcGIS FeatureServer
+    (f=geojson). Useful worldwide for « bassin versant / watershed / cuenca » AOIs — no basin-name field, so select
+    the polygon containing a point or covering the bbox.
   summary: Global watershed / river-basin polygons (HydroBASINS) with water-risk indicators per sub-basin (WRI Aqueduct).
   status:
     state: ok
@@ -4705,3 +4705,29 @@
     layer: world_1900.geojson
     checked_at: '2026-08-08'
     count: 270
+- id: ftw_global_data
+  name: Fields of the World — Global Data (2nd Edition)
+  type: stac
+  endpoint: https://data.source.coop/ftw/global-data-2e/catalog.json
+  provider: Taylor Geospatial Institute / Source Cooperative
+  coverage: global
+  themes:
+  - agriculture
+  - landcover
+  - satellite
+  auth: none
+  test:
+    collection: ftw-s2-2025
+  notes: Predicted agricultural field boundaries (FTW 2nd Edition) as cloud-native GeoParquet (plus 2.5 m probability
+    COGs under raster/), one hive-partitioned file per UTM zone (vector/{year}/zone=NN/utmNN.parquet). STATIC STAC
+    catalog (catalog.json / collection.json / utmNN.json on object storage — no /search API), queried by geodatacatalog
+    through its static-catalogue path. WGS84 lon/lat in every zone file (the UTM zone is a partition key, not a
+    CRS); area/perimeter are the metrics:area (m2) and metrics:perimeter (m) fields; score is a mean field probability
+    x100, not a calibrated probability. Updated-recipe years are 2018, 2021, 2022, 2023, 2024 and 2025. These are
+    remote-sensing field units, NOT cadastral parcels.
+  summary: Global predicted agricultural field boundaries per UTM zone (GeoParquet + probability COGs), 2018-2025.
+  status:
+    state: ok
+    latency_ms: 879
+    checked_at: '2026-11-17'
+    detail: STAC JSON OK

@@ -4,7 +4,7 @@
 > [`geodatacatalog/explorer/sources.yml`](geodatacatalog/explorer/sources.yml);
 > regenerate with `geodatacatalog check` (probes every service) or `geodatacatalog md`.
 >
-> 160 sources · last check: 2026-11-13 · search them with
+> 161 sources · last check: 2026-11-17 · search them with
 > `geodatacatalog search "forêt"` (FR/EN) and turn them into a config with
 > `geodatacatalog add <source> <layer> -o catalog.yml`.
 
@@ -173,6 +173,13 @@ Status: ✅ reachable & fetch confirmed · 🟡 reachable, fetch not confirmed (
   Fetch test: ⏭ orbital elements only (no lon/lat) — needs an SGP4-propagation plugin, see notes
 
   </details>
+- **[Fields of the World — Global Data (2nd Edition)](https://data.source.coop/ftw/global-data-2e/catalog.json)** (`ftw_global_data`) ![STAC](https://img.shields.io/badge/STAC-blueviolet) 🌐 🟡 · ![agriculture](https://img.shields.io/badge/agriculture-gold) ![landcover](https://img.shields.io/badge/landcover-yellowgreen) ![satellite](https://img.shields.io/badge/satellite-blue)
+  Global predicted agricultural field boundaries per UTM zone (GeoParquet + probability COGs), 2018-2025.
+  <details><summary>Détails</summary>
+
+  Predicted agricultural field boundaries (FTW 2nd Edition) as cloud-native GeoParquet (plus 2.5 m probability COGs under raster/), one hive-partitioned file per UTM zone (vector/{year}/zone=NN/utmNN.parquet). STATIC STAC catalog (catalog.json / collection.json / utmNN.json on object storage — no /search API), queried by geodatacatalog through its static-catalogue path. WGS84 lon/lat in every zone file (the UTM zone is a partition key, not a CRS); area/perimeter are the metrics:area (m2) and metrics:perimeter (m) fields; score is a mean field probability x100, not a calibrated probability. Updated-recipe years are 2018, 2021, 2022, 2023, 2024 and 2025. These are remote-sensing field units, NOT cadastral parcels.
+
+  </details>
 
 ## 🗺️ Basemaps & general purpose
 
@@ -272,7 +279,7 @@ Status: ✅ reachable & fetch confirmed · 🟡 reachable, fetch not confirmed (
   Query any OpenStreetMap tag/feature worldwide via Overpass QL.
   <details><summary>Détails</summary>
 
-  OSM vector features via Overpass QL (POST) → points/lines/polygons. The curated list is a STARTER set — productType is ANY OSM tag filter: a key (highway), a key=value (amenity=restaurant), or several separated by , / | (any-of, e.g. amenity=school,amenity=university). A tag filter alone matches EVERY feature with that tag in the AOI — append ;name=<text> to match a SINGLE named feature instead (e.g. waterway=river;name=Nile). Query per AOI/region (a planet-wide request times out). See the OSM wiki Map Features for every available key/value.
+  OSM vector features via Overpass QL (POST) → points/lines/polygons. The curated list is a STARTER set — productType is ANY OSM tag filter: a key (highway), a key=value (amenity=restaurant), or several separated by , / | (any-of, e.g. amenity=school,amenity=university). A tag filter alone matches EVERY feature with that tag in the AOI — append ;name=<text> to match a SINGLE named feature instead (e.g. waterway=river;name=Nile). Query per AOI/region (a planet-wide request times out). See the OSM wiki Map Features for every available key/value. Public instances are often saturated: the plugin fails over across api_endpoints / the built-in mirrors (kumi, private.coffee, osm.ch) and remembers the one that answered (endpoint_ttl).
 
   </details>
 - **[OSM Nominatim (géocodage)](https://nominatim.openstreetmap.org)** (`nominatim`) ![REST](https://img.shields.io/badge/REST-orange) 🌐 🟡 · ![admin](https://img.shields.io/badge/admin-grey) ![basemap](https://img.shields.io/badge/basemap-lightgrey)
