@@ -55,6 +55,7 @@ _KNOWN_PRODUCT_KEYS = {
     "cloud_cover", "cloud_cover_aoi", "image_coverage_threshold", "timeout",
     "format", "zoom", "version", "tile_matrix_set", "url_template", "manifest",
     "frames", "frame_time", "max_zoom", "tile_size", "subdomains", "tags",
+    "page_size", "auto_grid", "grid_max_features", "grid_max_depth", "grid_workers",
 } | _KNOWN_SEARCH_KEYS
 
 
@@ -182,6 +183,12 @@ def _build_layer(search_type: str, layer_id: str, api_endpoint: str,
         wfs_kwargs = {}
         if product_cfg.get("timeout"):  # some WFS (e.g. EFFIS) are slow on GetCapabilities
             wfs_kwargs["timeout"] = product_cfg["timeout"]
+        wfs_kwargs["page_size"] = int(product_cfg.get("page_size", 5000))
+        wfs_kwargs["auto_grid"] = bool(product_cfg.get("auto_grid", True))
+        wfs_kwargs["grid_max_features"] = int(product_cfg.get("grid_max_features", 20000))
+        wfs_kwargs["grid_max_depth"] = int(product_cfg.get("grid_max_depth", 4))
+        if product_cfg.get("grid_workers"):
+            wfs_kwargs["grid_workers"] = int(product_cfg["grid_workers"])
         return WFSLayer(layer_id=layer_id, url=api_endpoint, typename=product_type, **wfs_kwargs)
     if search_type == "WMS":
         return WMSLayer(

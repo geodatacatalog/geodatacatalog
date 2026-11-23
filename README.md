@@ -253,6 +253,36 @@ missing credentials are skipped with a warning instead of failing the whole requ
 Every provider shares that contract. What differs is how a layer's *items* are turned
 into data — the STAC case below is the most involved one.
 
+#### WFS pagination & auto-gridding
+
+WFS layers page through `GetFeature` results, but the loop is driven by the server's
+own `numberMatched` count, not by "last page was partial": many servers (e.g.
+data.geopf.fr) silently cap every page at 5 000 features regardless of `maxfeatures`,
+and a partial page is then *not* the end of the result. On top of that, when the
+matched count of a bbox exceeds `gridMaxFeatures` (default **20 000**), the bbox is
+automatically split into an **adaptive 2×2 grid** (only tiles still above the
+threshold are re-split, up to `gridMaxDepth`, default 4), tiles are fetched in
+parallel, merged and de-duplicated (features straddling a tile border are returned
+twice by bbox queries). So a whole-département RPG (hundreds of thousands of
+parcels) needs no manual tiling:
+
+```yaml
+ign:
+  search: { type: WFS, api_endpoint: https://data.geopf.fr/wfs/ows }
+  products:
+    rpg_parcelles:
+      productType: RPG.2024:parcelles_graphiques
+      pageSize: 5000        # features requested per page (default 5000)
+      autoGrid: true        # adaptive grid above gridMaxFeatures (default true)
+      gridMaxFeatures: 20000  # matched-count threshold that triggers the grid
+      gridMaxDepth: 4       # max 2×2 recursion depth (default 4 → ≤256 tiles)
+```
+
+To keep servers happy, every WFS HTTP call — pages, count peeks and grid tiles —
+goes through one process-wide semaphore sized `2 × max_workers`, so the layer-level
+parallelism of `fetch()` and the tile-level parallelism of the grid never multiply
+into an unbounded number of concurrent requests.
+
 #### The STAC workflow — inspect, sort, then load
 
 STAC layers return raw `pystac.Item`s — inspect, filter, sort, *then* load or download:

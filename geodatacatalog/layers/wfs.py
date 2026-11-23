@@ -1,8 +1,11 @@
 """WFS provider → GeoDataFrame (owslib)."""
 from __future__ import annotations
 
+import io
 import logging
+import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import geopandas as gpd
 import pandas as pd
@@ -12,11 +15,58 @@ from ..request import GeoRequest
 
 log = logging.getLogger(__name__)
 
+#: ``numberMatched`` (WFS 2.0) / ``numberOfFeatures`` (WFS 1.x) in the
+#: FeatureCollection header — the total result count *before* paging caps.
+_NUMBER_MATCHED_RES = (
+    re.compile(rb'numberMatched="(\d+)"'),
+    re.compile(rb'numberOfFeatures="(\d+)"'),
+)
+
+#: Candidate column names for de-duplicating features that straddle a tile
+#: border (a WFS bbox query returns every feature *intersecting* the bbox).
+_ID_COLUMN_CANDIDATES = ("gml_id", "id", "fid", "cleabs", "id_parcel", "cle_abs")
+
+#: Process-wide cap on *concurrent* WFS HTTP requests, shared by every
+#: WFSLayer. The catalog already fetches several layers in parallel, and the
+#: auto-grid fetches tiles in parallel inside a layer — without this
+#: semaphore those two levels would multiply into an unbounded number of
+#: simultaneous GetFeature calls (which servers like data.geopf.fr answer
+#: with truncated/empty pages). Size: ``2 × settings.max_workers``.
+_WFS_HTTP_SEM: threading.Semaphore | None = None
+_WFS_HTTP_SEM_LOCK = threading.Lock()
+
+
+def _wfs_http_semaphore() -> threading.Semaphore:
+    global _WFS_HTTP_SEM
+    if _WFS_HTTP_SEM is None:
+        with _WFS_HTTP_SEM_LOCK:
+            if _WFS_HTTP_SEM is None:
+                _WFS_HTTP_SEM = threading.Semaphore(max(1, 2 * _max_workers_setting()))
+    return _WFS_HTTP_SEM
+
+
+def _number_matched(payload: bytes) -> int | None:
+    """Extract the total matched-feature count from a GetFeature response."""
+    head = payload[:8192]
+    for rx in _NUMBER_MATCHED_RES:
+        m = rx.search(head)
+        if m:
+            return int(m.group(1))
+    return None
+
 
 class WFSLayer(BaseLayer):
     """
     OGC WFS service accessed through owslib.
     Native CRS auto-detected from GetCapabilities, automatic pagination.
+
+    Pagination is driven by the server's own ``numberMatched`` count, so a
+    server-side page cap (e.g. the Géoplateforme's 5 000-feature ceiling)
+    can no longer truncate a result silently: pages keep being fetched until
+    ``numberMatched`` is reached. When the matched count exceeds
+    ``grid_max_features``, the bbox is automatically split into an adaptive
+    2×2 grid (recursively, up to ``grid_max_depth``) and the tiles are fetched
+    in parallel, merged and de-duplicated — no manual tiling needed.
 
     Example::
         WFSLayer(
@@ -29,12 +79,30 @@ class WFSLayer(BaseLayer):
             url="http://mapsref.brgm.fr/wxs/1GG/BRGM_1M_INSPIRE_geolUnits_geolFaults",
             typename="gmlsp:GE_GeologicFault_BRGM_EN_1M_Surface",
         )
+
+    Extra keyword arguments:
+        page_size: features requested per GetFeature page (default 5000).
+        auto_grid: split the bbox into an adaptive grid when the matched
+            feature count exceeds ``grid_max_features`` (default True).
+        grid_max_features: matched-count threshold that triggers the grid
+            (default 20000).
+        grid_max_depth: maximum 2×2 recursion depth of the grid
+            (default 4 → up to 256 tiles).
+        grid_workers: thread-pool size for fetching tiles (default:
+            ``2 × settings.max_workers``, capped at 8).
+
+    All GetFeature HTTP calls (paging, count peeks and grid tiles alike) go
+    through a process-wide semaphore sized ``2 × settings.max_workers``, so
+    the layer-level parallelism of ``catalog.fetch`` and the tile-level
+    parallelism of the grid can never multiply into an unbounded number of
+    concurrent requests against the server.
     """
 
     kind = LayerKind.VECTOR
 
     def __init__(self, layer_id, url, typename, version="2.0.0",
-                 page_size=5000, **kwargs):
+                 page_size=5000, auto_grid=True, grid_max_features=20000,
+                 grid_max_depth=4, grid_workers=None, **kwargs):
         from types import SimpleNamespace
         super().__init__(layer_id, url, **kwargs)
         self.product = SimpleNamespace(
@@ -42,9 +110,14 @@ class WFSLayer(BaseLayer):
             version=version,
             page_size=page_size,
         )
+        self.auto_grid = auto_grid
+        self.grid_max_features = grid_max_features
+        self.grid_max_depth = grid_max_depth
+        self.grid_workers = grid_workers
         self._wfs_instance = None
         self._wfs_lock = threading.Lock()
 
+    @retry_on_network_error()
     def _get_wfs(self):
         if self._wfs_instance is None:
             with self._wfs_lock:
@@ -55,7 +128,142 @@ class WFSLayer(BaseLayer):
                     )
         return self._wfs_instance
 
+    # ------------------------------------------------------------------
+    # paging / gridding internals
+    # ------------------------------------------------------------------
+
+    def _get_page(self, wfs, bbox_proj, layer_crs, startindex):
+        """One GetFeature page → (GeoDataFrame, numberMatched|None)."""
+        with _wfs_http_semaphore():  # bound total concurrent WFS HTTP requests
+            response = wfs.getfeature(
+                typename=self.product.typename,
+                bbox=bbox_proj,
+                srsname=layer_crs,
+                startindex=startindex,
+                maxfeatures=self.product.page_size,
+            )
+            payload = response.read()
+        matched = _number_matched(payload)
+        gdf_page = gpd.read_file(io.BytesIO(payload))
+        if not gdf_page.empty and gdf_page.crs is None:
+            gdf_page = gdf_page.set_crs(layer_crs)
+        return gdf_page, matched
+
+    def _peek_count(self, wfs, bbox_proj, layer_crs) -> int | None:
+        """Cheap GetFeature(count=1) to learn the total matched feature count."""
+        try:
+            with _wfs_http_semaphore():
+                response = wfs.getfeature(
+                    typename=self.product.typename,
+                    bbox=bbox_proj,
+                    srsname=layer_crs,
+                    startindex=0,
+                    maxfeatures=1,
+                )
+                payload = response.read()
+            return _number_matched(payload)
+        except Exception as e:  # noqa: BLE001 — a failed count must not kill the fetch
+            log.warning(f"[{self.layer_id}] count peek failed ({e}) — paging without numberMatched")
+            return None
+
     @retry_on_network_error()
+    def _paginate(self, wfs, bbox_proj, layer_crs, request, matched_hint=None):
+        """Fetch every page of one bbox (retried on its own, so one flaky
+        grid tile never re-triggers the fetch of all the other tiles).
+
+        The loop stops when a page is empty, when ``numberMatched`` is reached,
+        or at ``request.max_features``. A partial page only means "end of
+        result" when the server did not advertise ``numberMatched`` — many
+        servers (e.g. data.geopf.fr) cap every page at 5 000 features no matter
+        what ``maxfeatures`` asks for, and a partial page is then *not* the end.
+        """
+        all_gdfs, startindex = [], 0
+        matched = matched_hint
+        while True:
+            gdf_page, page_matched = self._get_page(wfs, bbox_proj, layer_crs, startindex)
+            if page_matched is not None:
+                matched = page_matched
+            if gdf_page.empty:
+                break
+            all_gdfs.append(gdf_page)
+            startindex += len(gdf_page)
+            log.info(f"[{self.layer_id}] WFS pagination: {startindex} features")
+            if matched is not None:
+                if startindex >= matched:
+                    break
+            elif len(gdf_page) < self.product.page_size:
+                # legacy servers without numberMatched: a partial page is the end
+                break
+            if request.max_features and startindex >= request.max_features:
+                # Hard network cap: stop paginating instead of walking every
+                # page of a huge layer (some WFS expose thousands of pages).
+                log.warning(
+                    f"[{self.layer_id}] stopped pagination at {startindex:,} features "
+                    f"(max_features={request.max_features:,})"
+                )
+                break
+        if not all_gdfs:
+            return gpd.GeoDataFrame(geometry=[], crs=layer_crs)
+        gdf = pd.concat(all_gdfs, ignore_index=True)
+        if gdf.crs is None:
+            gdf = gdf.set_crs(layer_crs)
+        return gdf
+
+    def _dedupe(self, gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+        """Drop features returned twice because they straddle a tile border."""
+        if gdf.empty:
+            return gdf
+        id_col = next(
+            (c for c in gdf.columns if str(c).lower() in _ID_COLUMN_CANDIDATES), None
+        )
+        before = len(gdf)
+        if id_col is not None:
+            gdf = gdf.drop_duplicates(subset=[id_col], keep="first")
+        else:
+            gdf = gdf[~gdf.geometry.to_wkb().duplicated()]
+        removed = before - len(gdf)
+        if removed:
+            log.info(f"[{self.layer_id}] grid merge: dropped {removed:,} border duplicates")
+        return gdf.reset_index(drop=True)
+
+    def _fetch_grid(self, wfs, bbox_proj, layer_crs, request, depth=0) -> gpd.GeoDataFrame:
+        """Adaptive 2×2 recursive tiling of ``bbox_proj``.
+
+        A tile is split only while its matched count still exceeds
+        ``grid_max_features`` and ``depth < grid_max_depth``; leaves are
+        fetched with normal pagination. Tiles are fetched in parallel.
+        """
+        matched = self._peek_count(wfs, bbox_proj, layer_crs)
+        if (
+            matched is None
+            or matched <= self.grid_max_features
+            or depth >= self.grid_max_depth
+        ):
+            if depth > 0 and matched is not None and matched > self.grid_max_features:
+                log.warning(
+                    f"[{self.layer_id}] tile still has {matched:,} features at max grid "
+                    f"depth {self.grid_max_depth} — fetching it whole (paged)"
+                )
+            return self._paginate(wfs, bbox_proj, layer_crs, request, matched_hint=matched)
+        x0, y0, x1, y1 = bbox_proj
+        xm, ym = (x0 + x1) / 2, (y0 + y1) / 2
+        sub_boxes = [
+            (x0, y0, xm, ym), (xm, y0, x1, ym),
+            (x0, ym, xm, y1), (xm, ym, x1, y1),
+        ]
+        log.info(
+            f"[{self.layer_id}] auto-grid depth {depth}: {matched:,} features in bbox → "
+            f"4 tiles of ~{matched // 4:,}"
+        )
+        workers = self.grid_workers or max(1, min(8, 2 * _max_workers_setting()))
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            parts = list(ex.map(
+                lambda b: self._fetch_grid(wfs, b, layer_crs, request, depth + 1),
+                sub_boxes,
+            ))
+        gdf = pd.concat(parts, ignore_index=True)
+        return self._dedupe(gdf)
+
     def _fetch_sync(self, request: GeoRequest) -> gpd.GeoDataFrame:
         from pyproj import Transformer
 
@@ -78,40 +286,11 @@ class WFSLayer(BaseLayer):
         else:
             bbox_proj = list(request.bbox)
 
-        all_gdfs, startindex = [], 0
-        while True:
-            response = wfs.getfeature(
-                typename=self.product.typename,
-                bbox=bbox_proj,
-                srsname=layer_crs,
-                startindex=startindex,
-                maxfeatures=self.product.page_size,
-            )
-            gdf_page = gpd.read_file(response)
-            if gdf_page.empty:
-                break
-            if gdf_page.crs is None:
-                gdf_page = gdf_page.set_crs(layer_crs)
-            all_gdfs.append(gdf_page)
-            startindex += len(gdf_page)
-            log.info(f"[{self.layer_id}] WFS pagination: {startindex} features")
-            if len(gdf_page) < self.product.page_size:
-                break
-            if request.max_features and startindex >= request.max_features:
-                # Hard network cap: stop paginating instead of walking every
-                # page of a huge layer (some WFS expose thousands of pages).
-                log.warning(
-                    f"[{self.layer_id}] stopped pagination at {startindex:,} features "
-                    f"(max_features={request.max_features:,})"
-                )
-                break
+        if self.auto_grid:
+            gdf = self._fetch_grid(wfs, bbox_proj, layer_crs, request, depth=0)
+        else:
+            gdf = self._paginate(wfs, bbox_proj, layer_crs, request)
 
-        if not all_gdfs:
-            return gpd.GeoDataFrame(geometry=[], crs=layer_crs)
-
-        gdf = pd.concat(all_gdfs, ignore_index=True)
-        if gdf.crs is None:
-            gdf = gdf.set_crs(layer_crs)
         # When bbox was skipped (typename not in caps), clip spatially now.
         if bbox_proj is None and request.bbox is not None:
             from shapely.geometry import box
@@ -133,3 +312,11 @@ class WFSLayer(BaseLayer):
         if truncated:
             gdf.attrs["truncated"] = True
         return gdf
+
+
+def _max_workers_setting() -> int:
+    from ..settings import default_settings
+    try:
+        return int(default_settings().max_workers)
+    except Exception:  # noqa: BLE001 — settings must never break a fetch
+        return 4
