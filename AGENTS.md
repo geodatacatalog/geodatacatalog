@@ -1,104 +1,108 @@
-# AGENTS.md — download geodata from any source with GeoDataCatalog
+# AGENTS.md — download geodata from any source over any AOI with GeoDataCatalog
 
-This repo (`geodatacatalog`, MIT) fetches heterogeneous geospatial sources —
-WFS · WMS · WMTS · WCS · STAC · OSM · REST APIs · Python plugins — through one
-YAML catalog, with disk caching, parallel fetch, AOI clipping and normalised
-outputs (`GeoDataFrame` / `xarray` / `list[pystac.Item]`).
+> Full agent playbook (installable skill): [`skills/geodatacatalog/SKILL.md`](skills/geodatacatalog/SKILL.md)
+> — copy it to your agent's skills dir (`~/.config/opencode/skills/geodatacatalog/`) so it triggers
+> on any geospatial request, from any project. This file is the in-repo summary.
 
-Task: "get data from source X over AOI Y" → follow the two flows below.
+Repo = `geodatacatalog`: WFS · WMS · WMTS · WCS · STAC · OSM · REST · Python plugins behind one YAML
+catalog, with disk cache, parallel fetch, AOI clipping, normalised outputs
+(`GeoDataFrame` / `xarray` / `list[pystac.Item]`).
 
-## 0. Setup (once per machine)
+## Non-negotiable rules
+
+1. **Use geodatacatalog first** for ANY geospatial data need — never ad-hoc `owslib` /
+   `pystac-client` / `osmnx` / `curl` / hand-written downloads. Only fall back to bespoke code if
+   the source is absent from both the catalog and the registry (then `add --endpoint …` or a
+   plugin so it stays reusable).
+2. **One canonical catalog: `~/catalog.yml`** — never create another catalog file. Extend it with
+   `geodatacatalog add <source> <layer> -o ~/catalog.yml`. Cache default: `~/.geodatacatalog/cache`.
+3. **Catalog-first**: before searching the registry, `geodatacatalog info --grep "<theme>"` —
+   `search` reads only the registry and never ranks already-configured layers.
+4. **Several plausible layers → ask the user** (2–5 options, recommendation first, labelled
+   `(Recommended)`, with catalog status: already configured/cached vs needs `add`) — unless the
+   prompt says "you pick".
+
+## Setup (once)
 
 ```bash
-pip install -e ".[all]"          # or: uv pip install -e ".[all]"   (Python ≥ 3.11)
-geodatacatalog config --init     # writes ~/geodatacatalog.config.yml (editable settings)
+pip install -e ".[all]"            # Python ≥ 3.11
+geodatacatalog config --init       # writes ~/geodatacatalog.config.yml (editable settings)
 ```
 
-Defaults (all in the single YAML `geodatacatalog.config.yml`, see
-`geodatacatalog config` to know which file is in effect): user catalog =
-`~/catalog.yml` (visible in `$HOME`), disk cache = `~/.geodatacatalog/cache`.
+Settings (cache dir/TTL/size, workers, timeouts, `max_tiles`/`max_pixels` guards, retries) live in
+one YAML only — lookup: explicit path → `$GEODATACATALOG_CONFIG` (optional) →
+`./geodatacatalog.config.yml` → `~/geodatacatalog.config.yml` → packaged default in the wheel.
+Check which file is in effect: `geodatacatalog config`.
 
-## 1. Find a source (CLI, no code)
+## Find a source → add it → fetch it
 
 ```bash
-geodatacatalog search "forêt"                 # FR/EN thematic search, 159-source registry
-geodatacatalog show <source_id>               # details, auth, status, how to access
-geodatacatalog layers <source_id> --grep foret   # list layers/collections/typenames
-geodatacatalog add <source_id> <layer> -o ~/catalog.yml   # materialise as a catalog layer
-geodatacatalog check --id <source_id> --fetch # probe/update the registry (sources.yml, SOURCES.md)
+geodatacatalog info --grep "<theme>"                  # 1) already in ~/catalog.yml?
+geodatacatalog search "<theme EN + FR>" --limit 20    # 2) registry (try English keywords too)
+geodatacatalog show <source_id>                       # details/auth/status (registry id!)
+geodatacatalog layers <source_id> --grep <kw>        # exact layer ids  (--grep -i X FAILS: argparse eats -i)
+geodatacatalog preview <source_id> <layer> --bbox 1.4,43.5,1.5,43.6   # schema + count + Folium map
+geodatacatalog add <source_id> <layer> -o ~/catalog.yml
+# ad-hoc service: geodatacatalog add myprov <layer> --type WFS --endpoint https://… -o ~/catalog.yml
+# meta-catalogues: geodatacatalog discover eea_sdi "land cover"
 ```
 
-Registry: `geodatacatalog/explorer/sources.yml` (human docs: `SOURCES.md`).
-Ad-hoc service found elsewhere:
-`geodatacatalog add myprov <layer> --type WFS --endpoint https://… -o ~/catalog.yml`
-(types: WFS|WMS|WMTS|WCS|STAC|REST).
+CLI fetch (bbox is always **lon/lat EPSG:4326**; negative bbox needs `--bbox=-1.9,40.7,…`):
 
-## 2. Download over an AOI (Python)
+```bash
+geodatacatalog fetch -l ign__communes --bbox 1.40,43.55,1.50,43.65 -o output/ --explore map.html
+```
+
+Python:
 
 ```python
 from geodatacatalog import load_catalog, GeoRequest, geocode_aoi
 
-catalog = load_catalog()                          # ~/catalog.yml by default
-catalog.info()                                    # table of layers: provider__product
-
-aoi = geocode_aoi("Haute-Garonne, France")        # place name → polygon AOI (Nominatim)
-# …or a bbox=(minx,miny,maxx,maxy) in EPSG:4326, or your own GeoDataFrame
-#   (multi-row GeoDataFrame = one parallel sub-fetch per polygon, merged)
-
-req = GeoRequest(aoi_gdf=aoi, datetime="2024-06-01/2024-08-31")
+catalog = load_catalog()                      # ~/catalog.yml + settings defaults
+catalog.info()                                # layer table (provider__product)
+req = GeoRequest(geocode_aoi("Haute-Garonne, France"), datetime="2024-06-01/2024-08-31")
 results = catalog.fetch(req, layers=["ign__communes", "earth_search__S2_L2A"])
-print(results)            # per-layer summary; failed layers land in results.errors
-results.export("output/") # geojson/gpkg/tif/nc + _request.json (reload: CatalogResults.from_files("output/"))
+print(results)                                # summary; failures in results.errors
+results.export("output/")                     # geojson/gpkg/tif/nc + _request.json
+# STAC layers return list[pystac.Item] first — then:
+results.sel("earth_search__S2_L2A").sort("cloud_cover").filter(coverage=100).first().load(bands=["red","green","blue"])
 ```
 
-CLI equivalent:
+AOI = one named feature (commune, basin…): fetch a generous bbox, filter the name column
+**client-side** (`gdf[col].str.strip().str.casefold() == value`) — `GeoRequest` has no attribute
+filter; validate (1 feature, `is_valid`, metric area, `total_bounds`).
 
-```bash
-geodatacatalog fetch ~/catalog.yml -l ign__communes --bbox 1.40,43.55,1.50,43.65 -o output/ --explore map.html
-# negative (west/south) bbox: join with '=' → --bbox=-1.9,40.7,-1.1,41.25
-```
+## Gotchas (learned the hard way)
 
-## 3. STAC layers (search → items → raster)
-
-`fetch` on a STAC layer returns `list[pystac.Item]`; load to xarray on demand:
-
-```python
-results.sel("earth_search__S2_L2A").sort("cloud_cover").filter(coverage=100).first().load()
-# .download() saves raw asset files instead of loading them
-```
-
-Visualise: `results.explore()` (Folium map; CLI `--explore out.html`).
-Stats per polygon/layer: `results.compute_stats()`.
-
-## Conventions & gotchas
-
-- Layer ids are `<provider>__<product>`; provider identifiers (WFS typename,
-  STAC collection, WMS layer…) also resolve — `catalog.info(layer="sa:Sage_FXX")`.
-- Secrets never in YAML: write `${MY_API_KEY}` in the catalog; resolved from the
-  environment at load time (`${VAR:-default}` works). Providers with
-  `need_auth: true` and no credentials are skipped with a warning.
-- Cache: disk (SQLite + GeoTIFF), key = layer config hash + relevant request
-  fields; TTL/size-limit in the settings YAML. Bypass once: `fetch(req, no_cache=True)`;
-  wipe: `catalog.clear_cache()`.
-- AOI clipping is automatic on results (vector + raster). A failed clip logs a
-  warning and returns UNCLIPPED data — check the logs.
-- Errors: `results.errors` = `{layer_id: msg}` (multi-polygon:
-  `{polygon_id: {layer_id: msg}}`).
-- Retries on timeout/429/5xx with backoff; `max_tiles`/`max_pixels` guards cap
-  WMTS/XYZ/WMS rasters (zoom auto-reduced, warning logged).
-- Adding a source with custom logic: a Python plugin — `search.type: my_plugin.py`
-  exposing `fetch(request, product_type, config)`; see the `PythonPluginLayer`
-  docstring in `geodatacatalog/layers/plugin.py`.
+- `show`/`layers` take a **registry id**; `unknown source id` ⇒ it was a provider key of
+  `~/catalog.yml` ⇒ use `info --grep <x>` instead. The two namespaces are disjoint
+  (`search` never sees `~/catalog.yml`; `info`/`fetch` never see the registry).
+- Never probe a service with `curl`/`owslib` "just to see" — raw `getfeature` bbox is lat/lon on
+  WFS 2.0 (0 features = your axis-order bug, not missing data). `preview`/`fetch` normalise it.
+- 0 features over a non-empty bbox ⇒ suspect the config first (unknown keys and empty REST
+  responses are logged as warnings by `load_catalog`/`fetch`).
+- Secrets: `${ENV_VAR}` in the YAML (`.env` + `load_dotenv()`); providers with `need_auth` and no
+  creds are skipped with a warning. Never hardcode keys.
+- Layer ids drift but resolve: `fetch`/`info(layer=…)` accept provider identifiers
+  (WFS typename `ns:Layer`, STAC collection…), with close-match suggestions on error.
+- STAC band names: declare `bandMapping` (asset → pivot like `wtr`/`red`) in the YAML, then
+  `load(bands=["wtr"])` is provider-agnostic. `legend:` maps pixel values → labels
+  (`da.attrs["legend"]`).
+- Cache: key = layer-config hash + relevant request fields; `no_cache=True` / `--no-cache` for one
+  call, `catalog.clear_cache()` to wipe. Failed AOI clips log a warning and return UNCLIPPED data.
+- Errors: `results.errors` = `{layer_id: msg}` (multi-polygon: `{polygon_id: {layer_id: msg}}`).
+- Adding a source missing from the registry: edit `geodatacatalog/explorer/sources.yml` →
+  `geodatacatalog check --id <id> --fetch` → `geodatacatalog md` (SOURCES.md is generated, never
+  hand-edit it) → `geodatacatalog add <id> <layer> -o ~/catalog.yml`.
 
 ## Repo map / dev
 
 ```
 geodatacatalog/            request.py · base.py · catalog.py · config.py · results.py · settings.py
-geodatacatalog/layers/     one module per protocol + plugins/
-geodatacatalog/explorer/   the `geodatacatalog` CLI + sources.yml registry
-catalog.yml                curated example catalog (repo root)
-geodatacatalog.config.yml  default settings (single source of truth, shipped in the wheel)
-tests/                     offline, fast: python -m pytest -q   (<1 s)
-ruff check geodatacatalog  # lint
-README.md                  full workflows · SOURCES.md = 159 sources · notebooks/example.ipynb
+geodatacatalog/layers/     one module per protocol + plugins/   (plugin contract: PythonPluginLayer docstring)
+geodatacatalog/explorer/   CLI + sources.yml registry (159 sources)
+catalog.yml · geodatacatalog.config.yml   curated catalog · default settings (shipped in the wheel)
+skills/geodatacatalog/     installable agent skill (SKILL.md + references/)
+tests/                     offline & fast: python -m pytest -q   (<1 s) · ruff check geodatacatalog
+README.md · SOURCES.md · notebooks/example.ipynb
 ```
