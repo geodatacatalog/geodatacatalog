@@ -618,6 +618,8 @@ geodatacatalog/
 
 Issues and pull requests are welcome. To add a provider to the default catalog, edit `catalog.yml` — please stick to **open, account-free** sources or document the required environment variables. Run `pytest` (offline-safe) before submitting.
 
+> 🤖 **For AI agents:** [`AGENTS.md`](AGENTS.md) is a compact, copy-pasteable guide to find any source (`geodatacatalog search/show/layers/add`) and download it over any AOI (Python API or `geodatacatalog fetch`).
+
 ## License
 
 [MIT](LICENSE)
