@@ -1,6 +1,12 @@
-# GeoDataCatalog runtime settings — keep this file at your project root.
-# Every key is optional; the values below are the built-in defaults.
-# Point elsewhere with the GEODATACATALOG_CONFIG env var or load_settings(path).
+# GeoDataCatalog runtime settings — geodatacatalog.config.yml is the single
+# source of truth for the default values. Looked up in this order:
+#   1. path passed to load_settings(path) / load_catalog(config_path=...)
+#   2. $GEODATACATALOG_CONFIG   (optional override for a file living elsewhere)
+#   3. ./geodatacatalog.config.yml   (project root)
+#   4. ~/geodatacatalog.config.yml   (this file's default home, any cwd)
+#   5. the packaged copy inside the wheel (these defaults)
+# Every key is optional; missing keys are merged over the packaged defaults.
+# See `geodatacatalog config` to check which file is in effect.
 
 catalog: ~/catalog.yml                  # default catalog for load_catalog() — kept visible in the home
 cache_dir: ~/.geodatacatalog/cache      # default disk-cache directory
