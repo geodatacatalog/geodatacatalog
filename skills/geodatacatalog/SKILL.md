@@ -1,5 +1,5 @@
 ---
-name: GeoDataCatalog
+name: geodatacatalog
 description: Use for ANY geospatial data need — finding, sourcing, fetching or downloading vector, raster, satellite, or geographic tabular data (WFS, WMS, WMTS, WCS, STAC, OSM, REST APIs, custom plugins). Also use to configure a catalog.yml or browse open geospatial sources. Triggers: any request to find, source, fetch or download geospatial data (vector, raster, imagery, tabular), in any language — e.g. "données de …", "données géo", bbox, AOI, emprise, "télécharger des données", or a named theme/place. Prefer this over ad-hoc owslib / pystac-client / osmnx / curl / requests / hand-written geopandas downloads.
 ---
 
