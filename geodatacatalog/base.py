@@ -75,11 +75,22 @@ def _is_empty_result(data) -> bool:
     return isinstance(size, int) and size == 0
 
 
+class OwsServiceException(Exception):
+    """The server answered HTTP 200 with an OGC ExceptionReport instead of a
+    feature collection — typically an overloaded server or a too-heavy query.
+
+    Generic (any OGC server can do this, not just one provider). Retriable:
+    transient overloads succeed on retry; persistent ones are handled by the
+    WFS auto-grid, which splits the offending tile into 4 smaller tiles.
+    """
+
+
 def retry_on_network_error(retries: int | None = None, delay: float | None = None, extra_exceptions: tuple = ()):
     """Exponential-backoff retry decorator for synchronous network calls.
 
-    Retries connection/timeout errors and HTTP 429/5xx responses (honouring
-    the ``Retry-After`` header when present); other HTTP errors raise at once.
+    Retries connection/timeout errors, HTTP 429/5xx responses (honouring
+    the ``Retry-After`` header when present) and OGC ExceptionReport payloads
+    (HTTP 200 + ``OwsServiceException``); other HTTP errors raise at once.
     ``retries``/``delay`` default to the user settings (``retry_attempts`` /
     ``retry_delay`` in ``geodatacatalog.config.yml``). ``extra_exceptions`` adds
     exception types to retry (e.g. pystac_client APIError).
@@ -97,6 +108,7 @@ def retry_on_network_error(retries: int | None = None, delay: float | None = Non
                 requests.exceptions.Timeout,
                 requests.exceptions.ConnectionError,
                 requests.exceptions.ChunkedEncodingError,
+                OwsServiceException,
                 *extra_exceptions,
             )
             for attempt in range(attempts):

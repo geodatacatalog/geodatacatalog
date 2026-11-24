@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import geopandas as gpd
 import pandas as pd
 
-from ..base import BaseLayer, LayerKind, retry_on_network_error
+from ..base import BaseLayer, LayerKind, OwsServiceException, retry_on_network_error
 from ..request import GeoRequest
 
 log = logging.getLogger(__name__)
@@ -53,6 +53,35 @@ def _number_matched(payload: bytes) -> int | None:
         if m:
             return int(m.group(1))
     return None
+
+
+#: OGC exception markers in a GetFeature response that arrived with HTTP 200
+#: (overloaded server, query too heavy, ...). Provider-agnostic: any WFS/WCS
+#: server can answer this way instead of a FeatureCollection.
+# NB: ``(?:\s[^>]*)?`` after the tag name prevents ``ServiceException`` from
+# matching inside ``ServiceExceptionReport``.
+_OGC_EXCEPTION_RES = (
+    re.compile(rb"<(?:[\w.-]+:)?ExceptionReport(?:\s[^>]*)?>", re.IGNORECASE),
+    re.compile(rb"<(?:[\w.-]+:)?ServiceException(?:\s[^>]*)?>", re.IGNORECASE),
+)
+_EXCEPTION_TEXT_RE = re.compile(
+    rb"<(?:[\w.-]+:)?(?:ExceptionText|exceptionText)(?:\s[^>]*)?>(.*?)</(?:[\w.-]+:)?(?:ExceptionText|exceptionText)\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_SERVICE_EXCEPTION_BODY_RE = re.compile(
+    rb"<(?:[\w.-]+:)?ServiceException(?:\s[^>]*)?>(.*?)</(?:[\w.-]+:)?ServiceException\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _ows_exception_text(payload: bytes) -> str | None:
+    """Return the OGC exception message if ``payload`` is an ExceptionReport, else None."""
+    head = payload[:16384]
+    if not any(rx.search(head) for rx in _OGC_EXCEPTION_RES):
+        return None
+    m = _EXCEPTION_TEXT_RE.search(head) or _SERVICE_EXCEPTION_BODY_RE.search(head)
+    text = m.group(1).decode("utf-8", "replace").strip() if m else ""
+    return text or "OGC ExceptionReport (no exception text)"
 
 
 class WFSLayer(BaseLayer):
@@ -144,6 +173,14 @@ class WFSLayer(BaseLayer):
             )
             payload = response.read()
         matched = _number_matched(payload)
+        if matched is None:
+            # HTTP 200 but not a FeatureCollection: if it is an OGC
+            # ExceptionReport, raise a retriable, grid-splittable error
+            # instead of letting gpd.read_file() fail with an opaque
+            # DataSourceError.
+            exc = _ows_exception_text(payload)
+            if exc is not None:
+                raise OwsServiceException(exc)
         gdf_page = gpd.read_file(io.BytesIO(payload))
         if not gdf_page.empty and gdf_page.crs is None:
             gdf_page = gdf_page.set_crs(layer_crs)
@@ -229,9 +266,10 @@ class WFSLayer(BaseLayer):
     def _fetch_grid(self, wfs, bbox_proj, layer_crs, request, depth=0) -> gpd.GeoDataFrame:
         """Adaptive 2×2 recursive tiling of ``bbox_proj``.
 
-        A tile is split only while its matched count still exceeds
-        ``grid_max_features`` and ``depth < grid_max_depth``; leaves are
-        fetched with normal pagination. Tiles are fetched in parallel.
+        A tile is split while its matched count exceeds ``grid_max_features``
+        or while the server refuses it with an OGC ExceptionReport
+        (``OwsServiceException``), and always while ``depth < grid_max_depth``;
+        leaves are fetched with normal pagination. Tiles are fetched in parallel.
         """
         matched = self._peek_count(wfs, bbox_proj, layer_crs)
         if (
@@ -244,17 +282,30 @@ class WFSLayer(BaseLayer):
                     f"[{self.layer_id}] tile still has {matched:,} features at max grid "
                     f"depth {self.grid_max_depth} — fetching it whole (paged)"
                 )
-            return self._paginate(wfs, bbox_proj, layer_crs, request, matched_hint=matched)
+            try:
+                return self._paginate(wfs, bbox_proj, layer_crs, request, matched_hint=matched)
+            except OwsServiceException as e:
+                # The server refused this tile even after the retries inside
+                # _paginate (HTTP 200 + ExceptionReport). If we can still go
+                # deeper, split into 4 smaller tiles and try again; otherwise
+                # give up on this tile with the original error.
+                if depth >= self.grid_max_depth:
+                    raise
+                log.warning(
+                    f"[{self.layer_id}] server returned an OGC exception for this tile "
+                    f"at grid depth {depth} ({e}) — splitting into 4 smaller tiles"
+                )
+        else:
+            log.info(
+                f"[{self.layer_id}] auto-grid depth {depth}: {matched:,} features in bbox → "
+                f"4 tiles of ~{matched // 4:,}"
+            )
         x0, y0, x1, y1 = bbox_proj
         xm, ym = (x0 + x1) / 2, (y0 + y1) / 2
         sub_boxes = [
             (x0, y0, xm, ym), (xm, y0, x1, ym),
             (x0, ym, xm, y1), (xm, ym, x1, y1),
         ]
-        log.info(
-            f"[{self.layer_id}] auto-grid depth {depth}: {matched:,} features in bbox → "
-            f"4 tiles of ~{matched // 4:,}"
-        )
         workers = self.grid_workers or max(1, min(8, 2 * _max_workers_setting()))
         with ThreadPoolExecutor(max_workers=workers) as ex:
             parts = list(ex.map(
