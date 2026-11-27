@@ -110,7 +110,7 @@ class Settings:
 
     Attributes:
         catalog: Default catalog file used by ``load_catalog()`` when no path
-            is given (``~/catalog.yml`` — visible in the home directory).
+            is given (the ``catalog`` key of ``geodatacatalog.config.yml``).
         cache_dir: Default disk-cache directory (``~/.geodatacatalog/cache``).
         cache_ttl: Disk-cache time-to-live in seconds.
         cache_size_limit: Disk-cache ceiling in bytes; the cache is culled

@@ -68,10 +68,10 @@ def test_default_paths_live_in_home():
     # The catalog sits directly in the home so the user sees and edits it;
     # the (bulky) cache stays in a dot-directory. Values come from the YAML.
     raw = _packaged_defaults()
-    assert raw["catalog"] == "~/catalog.yml"
+    assert raw["catalog"] == "~/.geodatacatalog/catalog.yml"
     assert raw["cache_dir"] == "~/.geodatacatalog/cache"
     st = Settings()
-    assert st.catalog == os.path.expanduser("~/catalog.yml")
+    assert st.catalog == os.path.expanduser("~/.geodatacatalog/catalog.yml")
     assert st.cache_dir == os.path.expanduser("~/.geodatacatalog/cache")
 
 

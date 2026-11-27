@@ -98,7 +98,7 @@ def cmd_search(args) -> int:
           + ("; filtered by --coverage)" if args.coverage else
              "; use --coverage <scope> to narrow, it always keeps global)")
           + "\nNext: geodatacatalog show <id>   (details + how to access)"
-          f"   ·   geodatacatalog layers <id>   ·   geodatacatalog add <id> <layer> -o catalog.yml")
+          f"   ·   geodatacatalog layers <id>   ·   geodatacatalog add <id> <layer>")
     return 0
 
 
@@ -196,9 +196,9 @@ def cmd_show(args) -> int:
 
     print("\nHow to access:")
     if _is_drillable(src) and not _is_meta_catalogue(src):
-        print(f"  Live service — list its layers, then add one to a catalog.yml:\n"
+        print(f"  Live service — list its layers, then add one to the catalog:\n"
               f"    geodatacatalog layers {src.id}\n"
-              f"    geodatacatalog add {src.id} <layer> -o catalog.yml")
+              f"    geodatacatalog add {src.id} <layer>")
     else:
         # meta-catalogue or download dataset: single source of truth for the wording
         for line in access_hint(src).split(". "):
@@ -239,12 +239,12 @@ def cmd_add(args) -> int:
         sources = load_registry(args.registry)
         src = get_source(sources, args.source)
         block = to_catalog_provider(src, args.layers, resolve_descriptions=True)
-    if args.output:
-        merge_into_catalog(block, args.output, update=args.update)
-        print(f"{args.output} updated — try: load_catalog('{args.output}')")
-    else:
+    if args.stdout:
         import yaml
         print(yaml.safe_dump(block, sort_keys=False, allow_unicode=True))
+    else:
+        merge_into_catalog(block, args.output, update=args.update)
+        print(f"{args.output} updated — try: load_catalog('{args.output}')")
     return 0
 
 
@@ -259,6 +259,11 @@ def cmd_init_catalog(args) -> int:
         selected = [s for s in sources if s.id in ids]
     if args.coverage:
         selected = [s for s in selected if s.coverage in (args.coverage, "global")]
+    from pathlib import Path as _Path
+    if _Path(args.output).exists() and not args.force:
+        print(f"{args.output} already exists — pass --force to overwrite it",
+              file=sys.stderr)
+        return 1
     init_catalog(selected, args.output, only_ok=not args.include_failing)
     print(f"{args.output} generated — try: load_catalog('{args.output}')")
     return 0
@@ -330,6 +335,18 @@ def cmd_discover(args) -> int:
     return 0
 
 
+def _default_catalog_path() -> str:
+    """Catalog path from the effective settings (no hard-coded home path).
+
+    Single source of truth: the ``catalog`` key of ``geodatacatalog.config.yml``
+    (packaged default, ``~/geodatacatalog.config.yml`` or
+    ``$GEODATACATALOG_CONFIG``).
+    """
+    from ..settings import load_settings
+
+    return load_settings().catalog
+
+
 def _load_user_catalog(args):
     """Load the user's catalog (not the source registry).
 
@@ -358,7 +375,8 @@ def cmd_info(args) -> int:
     if len(df) == 1 and "description" in df.columns and df.iloc[0]["description"]:
         full = catalog.layers[df.index[0]].description
         print(f"\ndescription: {full}")
-    cat_path = getattr(catalog, "catalog_path", None) or args.catalog or "catalog.yml"
+    cat_path = (getattr(catalog, "catalog_path", None) or args.catalog
+                or _default_catalog_path())
     print(f"\n{len(df)} layer(s). Fetch with: "
           f"geodatacatalog fetch {cat_path} -l <layer_id> --bbox ...")
     return 0
@@ -506,7 +524,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--update", action="store_true",
                    help="refresh an already-present provider: replace its search config "
                         "and overwrite the products being added (default: additive merge)")
-    p.add_argument("-o", "--output", help="catalog.yml to create/merge (default: print)")
+    p.add_argument("-o", "--output", default=_default_catalog_path(),
+                   help="catalog to create/merge (default: the `catalog` setting, "
+                        + _default_catalog_path() + "); use --stdout to print instead")
+    p.add_argument("--stdout", action="store_true",
+                   help="print the generated block instead of writing the catalog")
     p.set_defaults(func=cmd_add)
 
     p = sub.add_parser("init-catalog", help="generate a catalog.yml from a thematic search")
@@ -514,7 +536,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--coverage", help="filter: france, europe...")
     p.add_argument("--include-failing", action="store_true",
                    help="also include sources whose last check failed")
-    p.add_argument("-o", "--output", default="catalog.yml")
+    p.add_argument("-o", "--output", default=_default_catalog_path(),
+                   help="catalog to generate (default: the `catalog` setting, "
+                        + _default_catalog_path() + ")")
+    p.add_argument("--force", action="store_true",
+                   help="overwrite the output file if it already exists")
     p.set_defaults(func=cmd_init_catalog)
 
     p = sub.add_parser("config", help="show the effective settings + which file they come from")
@@ -529,10 +555,10 @@ def build_parser() -> argparse.ArgumentParser:
     def _catalog_opts(par):
         par.add_argument("catalog", nargs="?", default=None,
                          help="path to the catalog YAML (default: the `catalog` setting "
-                              "of geodatacatalog.config.yml, ~/catalog.yml)")
+                              "of geodatacatalog.config.yml: " + _default_catalog_path() + ")")
         par.add_argument("--cache-dir", default=None,
                          help="disk cache directory (default: the `cache_dir` setting, "
-                              "~/.geodatacatalog/cache)")
+                              "of geodatacatalog.config.yml)")
         par.add_argument("--plugin-dir", action="append",
                          help="extra directory to look up .py plugin modules (repeatable)")
 

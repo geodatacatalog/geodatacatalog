@@ -15,8 +15,8 @@ catalog, with disk cache, parallel fetch, AOI clipping, normalised outputs
    `pystac-client` / `osmnx` / `curl` / hand-written downloads. Only fall back to bespoke code if
    the source is absent from both the catalog and the registry (then `add --endpoint …` or a
    plugin so it stays reusable).
-2. **One canonical catalog: `~/catalog.yml`** — never create another catalog file. Extend it with
-   `geodatacatalog add <source> <layer> -o ~/catalog.yml`. Cache default: `~/.geodatacatalog/cache`.
+2. **One canonical catalog: `~/.geodatacatalog/catalog.yml`** — never create another catalog file. Extend it with
+   `geodatacatalog add <source> <layer> -o ~/.geodatacatalog/catalog.yml`. Cache default: `~/.geodatacatalog/cache`.
 3. **Catalog-first**: before searching the registry, `geodatacatalog info --grep "<theme>"` —
    `search` reads only the registry and never ranks already-configured layers.
 4. **Several plausible layers → ask the user** (2–5 options, recommendation first, labelled
@@ -38,13 +38,13 @@ Check which file is in effect: `geodatacatalog config`.
 ## Find a source → add it → fetch it
 
 ```bash
-geodatacatalog info --grep "<keyword>"               # 1) already in ~/catalog.yml?
+geodatacatalog info --grep "<keyword>"               # 1) already in ~/.geodatacatalog/catalog.yml?
 geodatacatalog search "<keyword EN + local language>" --limit 20   # 2) registry (try English keywords too)
 geodatacatalog show <source_id>                       # details/auth/status (registry id!)
 geodatacatalog layers <source_id> --grep <kw>        # exact layer ids  (--grep -i X FAILS: argparse eats -i)
 geodatacatalog preview <source_id> <layer> --bbox <minx,miny,maxx,maxy>   # schema + count + Folium map
-geodatacatalog add <source_id> <layer> -o ~/catalog.yml
-# ad-hoc service: geodatacatalog add myprov <layer> --type WFS --endpoint https://… -o ~/catalog.yml
+geodatacatalog add <source_id> <layer> -o ~/.geodatacatalog/catalog.yml
+# ad-hoc service: geodatacatalog add myprov <layer> --type WFS --endpoint https://… -o ~/.geodatacatalog/catalog.yml
 # meta-catalogues: geodatacatalog discover <meta_catalogue_source> "<keyword>"
 ```
 
@@ -59,7 +59,7 @@ Python:
 ```python
 from geodatacatalog import load_catalog, GeoRequest, geocode_aoi
 
-catalog = load_catalog()                      # ~/catalog.yml + settings defaults
+catalog = load_catalog()                      # ~/.geodatacatalog/catalog.yml + settings defaults
 catalog.info()                                # layer table (provider__product)
 req = GeoRequest(geocode_aoi("<place name>"), datetime="<YYYY-MM-DD/YYYY-MM-DD>")
 results = catalog.fetch(req, layers=["<layer_id>"])   # ids from catalog.info()
@@ -76,8 +76,8 @@ filter; validate (1 feature, `is_valid`, metric area, `total_bounds`).
 ## Gotchas (learned the hard way)
 
 - `show`/`layers` take a **registry id**; `unknown source id` ⇒ it was a provider key of
-  `~/catalog.yml` ⇒ use `info --grep <x>` instead. The two namespaces are disjoint
-  (`search` never sees `~/catalog.yml`; `info`/`fetch` never see the registry).
+  `~/.geodatacatalog/catalog.yml` ⇒ use `info --grep <x>` instead. The two namespaces are disjoint
+  (`search` never sees `~/.geodatacatalog/catalog.yml`; `info`/`fetch` never see the registry).
 - Never probe a service with `curl`/`owslib` "just to see" — raw `getfeature` bbox is lat/lon on
   WFS 2.0 (0 features = your axis-order bug, not missing data). `preview`/`fetch` normalise it.
 - 0 features over a non-empty bbox ⇒ suspect the config first (unknown keys and empty REST
@@ -94,7 +94,7 @@ filter; validate (1 feature, `is_valid`, metric area, `total_bounds`).
 - Errors: `results.errors` = `{layer_id: msg}` (multi-polygon: `{polygon_id: {layer_id: msg}}`).
 - Adding a source missing from the registry: edit `geodatacatalog/explorer/sources.yml` →
   `geodatacatalog check --id <id> --fetch` → `geodatacatalog md` (SOURCES.md is generated, never
-  hand-edit it) → `geodatacatalog add <id> <layer> -o ~/catalog.yml`.
+  hand-edit it) → `geodatacatalog add <id> <layer> -o ~/.geodatacatalog/catalog.yml`.
 
 ## Repo map / dev
 

@@ -19,9 +19,9 @@ python -c "from geodatacatalog.explorer.registry import DEFAULT_REGISTRY; print(
 | file | role | edited by |
 |------|------|-----------|
 | `sources.yml` | **registry** of known services (discovery) | you, by hand, then `check` |
-| `~/catalog.yml` | **your** fetchable layers (use) | `geodatacatalog add -o ~/catalog.yml` |
+| `~/.geodatacatalog/catalog.yml` | **your** fetchable layers (use) | `geodatacatalog add -o ~/.geodatacatalog/catalog.yml` |
 
-Flow: `sources.yml` (a service exists) → `geodatacatalog add <id> <layer>` → `~/catalog.yml`
+Flow: `sources.yml` (a service exists) → `geodatacatalog add <id> <layer>` → `~/.geodatacatalog/catalog.yml`
 (a specific layer) → `load_catalog` / `fetch`.
 
 ## `Source` schema (one YAML list item)
@@ -73,8 +73,8 @@ geodatacatalog check --id my_provider --fetch
 geodatacatalog md            # only if you need the Markdown refreshed without probing
 
 # 6. wire a layer into your catalog and use it
-geodatacatalog add my_provider <layer> -o ~/catalog.yml
-geodatacatalog fetch ~/catalog.yml -l my_provider__<layer> --bbox ...
+geodatacatalog add my_provider <layer> -o ~/.geodatacatalog/catalog.yml
+geodatacatalog fetch ~/.geodatacatalog/catalog.yml -l my_provider__<layer> --bbox ...
 ```
 
 ### Example entries
@@ -110,7 +110,7 @@ OGC WFS (with a slow first GetCapabilities):
 Ad-hoc (no registry edit) — for a genuine one-off:
 
 ```bash
-geodatacatalog add my_provider ns:layer --endpoint https://... --type WFS -o ~/catalog.yml
+geodatacatalog add my_provider ns:layer --endpoint https://... --type WFS -o ~/.geodatacatalog/catalog.yml
 ```
 `--endpoint` requires `--type {WFS|WMS|WMTS|WCS|STAC|REST}`. Prefer a real
 `source.yml` entry when the user asked for a **missing source** (reusable), and

@@ -13,14 +13,15 @@ via one YAML config, normalised outputs (`GeoDataFrame`, `xarray`, `pystac.Item`
 There is **one** personal catalog, and the agent **must always use and extend it**:
 
 ```
-~/catalog.yml      cache: ~/.geodatacatalog/cache
+~/.geodatacatalog/catalog.yml      cache: ~/.geodatacatalog/cache
 ```
 
 - Never create a new `catalog.yml` anywhere else (no `./catalog.yml`, no per-task files).
-- Add or merge layers into it: `geodatacatalog add <source> <layer> -o ~/catalog.yml`.
-- Inspect it: `geodatacatalog info` (or `geodatacatalog info ~/catalog.yml`).
+- Add or merge layers into it: `geodatacatalog add <source> <layer>` (writes the configured catalog;
+  `--stdout` prints the block, `-o` targets another file).
+- Inspect it: `geodatacatalog info` (or `geodatacatalog info ~/.geodatacatalog/catalog.yml`).
 - Fetch from it: `geodatacatalog fetch -l <layer> --bbox ...` (catalog and cache dir default to the settings below).
-- In Python: `load_catalog()` — no arguments needed, it loads `~/catalog.yml` with the default cache dir.
+- In Python: `load_catalog()` — no arguments needed, it loads `~/.geodatacatalog/catalog.yml` with the default cache dir.
 
 ## Settings — `geodatacatalog.config.yml` (single source of truth)
 
@@ -40,8 +41,8 @@ For **any** geospatial data need, use `geodatacatalog` **first**:
 
 1. Before searching the registry, check the canonical catalog — it is the user's curated,
    already-validated, mostly-cached subset:
-   `geodatacatalog info ~/catalog.yml --grep "<theme>"`.
-   **`search` reads only the registry (`sources.yml`) and knows nothing about `~/catalog.yml`;
+   `geodatacatalog info ~/.geodatacatalog/catalog.yml --grep "<theme>"`.
+   **`search` reads only the registry (`sources.yml`) and knows nothing about `~/.geodatacatalog/catalog.yml`;
    it never ranks an already-configured layer higher.** So the catalog-first check is mandatory,
    not optional — otherwise recurring requests are slow and get re-added as duplicates.
 2. Then search the registry (`geodatacatalog search "<theme>"`) for whatever is still missing.
@@ -64,15 +65,15 @@ which one they want** before fetching or adding anything — with a **recommenda
 - State the recommendation in one line: *"I recommend X because …"* — grounded in the actual
   request (AOI size → 10 m vs 100 m, need for dates → STAC, need for attributes → vector, etc.).
 - Keep it short: 2–5 options max, pre-filtered (drop the duplicates/dead ones yourself).
-- **Flag each candidate's catalog status**: `already configured in ~/catalog.yml (cached)` vs
+- **Flag each candidate's catalog status**: `already configured in ~/.geodatacatalog/catalog.yml (cached)` vs
   `not yet configured (would need add)`. When two candidates are otherwise equivalent, prefer the
   configured one and say so — it fetches immediately and hits the disk cache on repeat requests.
 - **Skip the question only if** the user's prompt explicitly says to decide for them
   ("choisis pour moi", "au plus adapté", "you pick", "no need to ask", …). In that case pick the
   best option, say in one line **what you chose and why**, and proceed.
 
-Ask *before* a costly step (`add` into `~/catalog.yml`, full fetch, multi-layer download), not
-after. If candidates look equivalent, prefer the one already in `~/catalog.yml` (cheaper, cached)
+Ask *before* a costly step (`add` into `~/.geodatacatalog/catalog.yml`, full fetch, multi-layer download), not
+after. If candidates look equivalent, prefer the one already in `~/.geodatacatalog/catalog.yml` (cheaper, cached)
 and mention it.
 
 ## Choosing a source: scope fit + English keywords
@@ -98,8 +99,8 @@ and mention it.
 
 ```
 Need data for a theme/area?
-├─ Is it already in the canonical catalog?  → geodatacatalog info ~/catalog.yml [--grep X]
-│                                              then  geodatacatalog fetch ~/catalog.yml -l <id> ...
+├─ Is it already in the canonical catalog?  → geodatacatalog info ~/.geodatacatalog/catalog.yml [--grep X]
+│                                              then  geodatacatalog fetch ~/.geodatacatalog/catalog.yml -l <id> ...
 └─ No → find the source
      ├─ geodatacatalog search "<keyword EN/local>"   # try the English keyword too
      ├─ geodatacatalog show <source>                # details + how to access
@@ -107,15 +108,15 @@ Need data for a theme/area?
      ├─ geodatacatalog discover <csw_source> "<kw>" # meta-catalogue (services not in registry)
      ├─ several good candidates? → ASK the user (+ recommendation)  ← see section above
      ├─ geodatacatalog preview <source> <layer> --bbox ...   # sanity-check one layer
-     └─ geodatacatalog add <source> <layer> -o ~/catalog.yml # generate/merge into the canonical file
+     └─ geodatacatalog add <source> <layer> -o ~/.geodatacatalog/catalog.yml # generate/merge into the canonical file
 ```
-(`init-catalog` also takes `-o ~/catalog.yml` but prefer targeted `add` to avoid overwriting it.)
+(`init-catalog` also takes `-o ~/.geodatacatalog/catalog.yml` but prefer targeted `add` to avoid overwriting it.)
 
 Commands that operate on the **registry** (discovery/config): `search`, `show`, `layers`, `discover`,
 `add`, `init-catalog`, `preview`, `check`, `md`.
 Commands that operate on **your catalog.yml** (use): `info`, `fetch`.
 
-⚠️ The two namespaces are disjoint: `search`/`layers`/`discover` never look at `~/catalog.yml`
+⚠️ The two namespaces are disjoint: `search`/`layers`/`discover` never look at `~/.geodatacatalog/catalog.yml`
 (no ranking bonus, no dedupe), and `info`/`fetch` never look at the registry. Any discovery step
 therefore needs the catalog grep (`info --grep`) *and* the registry search, then a manual
 reconciliation of the two lists.
@@ -128,10 +129,10 @@ The CLI is on PATH (`geodatacatalog`). Fallback if not found: `python -m geodata
   matches case-insensitively on `info`/`layers` (accents are not normalised: try both spellings).
 - **`info --grep` also matches `description:`.** The description column is truncated in the table;
   when a single layer matches, its full text is printed below. That is where curated hints live, so
-  grep it before concluding a source is absent (`geodatacatalog info ~/catalog.yml --grep <kw>` or
-  `grep -n -B3 -A8 -i "<kw>" ~/catalog.yml`).
+  grep it before concluding a source is absent (`geodatacatalog info ~/.geodatacatalog/catalog.yml --grep <kw>` or
+  `grep -n -B3 -A8 -i "<kw>" ~/.geodatacatalog/catalog.yml`).
 - **`show <x>` / `layers <x>` need a *registry* id.** If `show` says `unknown source id`, `<x>` is
-  probably a **provider key of `~/catalog.yml`** instead (same spelling, different namespace): fall
+  probably a **provider key of `~/.geodatacatalog/catalog.yml`** instead (same spelling, different namespace): fall
   back to `info --grep <x>` / grep the YAML, not `show`.
 - **`search` scores `name`/`notes`/`provider`/`id`, default `--limit 15`.** A themed query can miss
   a source whose notes use different wording: retry with a more domain-specific noun and a bigger
@@ -149,7 +150,7 @@ The CLI is on PATH (`geodatacatalog`). Fallback if not found: `python -m geodata
   provider identifier as well (WFS typename `ns:Layer`, STAC collection, WMS/WMTS layer, WCS
   coverage), with or without the `ns:` prefix, and raise `ValueError` listing close matches
   (`catalog.resolve_layer_id(name)`) instead of silently skipping. Still re-read
-  `geodatacatalog info ~/catalog.yml` before scripting an id.
+  `geodatacatalog info ~/.geodatacatalog/catalog.yml` before scripting an id.
 
 ## Recipe — AOI = one named feature (administrative unit, named basin, zone…)
 
@@ -161,7 +162,7 @@ validate, export. Never rebuild a named area by unioning smaller units if a name
 ```bash
 geodatacatalog search "<theme>" --limit 20            # find the source
 geodatacatalog show <source>                          # notes often give the name/id field
-geodatacatalog info ~/catalog.yml --grep <source>     # exact current layer id
+geodatacatalog info ~/.geodatacatalog/catalog.yml --grep <source>     # exact current layer id
 ```
 
 ```python
@@ -169,7 +170,7 @@ from pathlib import Path
 from geodatacatalog import load_catalog, GeoRequest
 
 LAYER = "<provider>__<product>"                       # from the info output, not from memory
-cat = load_catalog()   # ~/catalog.yml + ~/.geodatacatalog/cache by default
+cat = load_catalog()   # ~/.geodatacatalog/catalog.yml + ~/.geodatacatalog/cache by default
 res = cat.fetch(GeoRequest(bbox=(minx, miny, maxx, maxy), crs="EPSG:2154"), layers=[LAYER])
 
 gdf = res[LAYER]
@@ -189,7 +190,7 @@ projected area in a metric CRS, and the EPSG:4326 `total_bounds`. Name columns a
 ```python
 from geodatacatalog import load_catalog, GeoRequest
 
-catalog = load_catalog()        # ~/catalog.yml, cache ~/.geodatacatalog/cache (settings defaults)
+catalog = load_catalog()        # ~/.geodatacatalog/catalog.yml, cache ~/.geodatacatalog/cache (settings defaults)
 catalog.info()                                  # DataFrame of available layers
 
 request = GeoRequest(
@@ -238,7 +239,7 @@ When the user asks for a source that returns *no match*, do **not** stop and do
    `geodatacatalog check --id my_provider --fetch` (writes status back to `sources.yml`),
    then `geodatacatalog md` if you only need the Markdown regenerated.
 6. **Turn it into a catalog layer** and use it:
-   `geodatacatalog add my_provider <layer> -o ~/catalog.yml` then `geodatacatalog fetch ...`.
+   `geodatacatalog add my_provider <layer> -o ~/.geodatacatalog/catalog.yml` then `geodatacatalog fetch ...`.
 
 Notes:
 - `add --endpoint <url> --type <T>` configures an **ad-hoc** service without touching
@@ -309,7 +310,7 @@ cls = next(v for v, e in leg.items() if e["label"] == "<class label A>")   # -> 
   config.
 
 - **Validate before use**: `add`/`init-catalog` write configs validated by `load_catalog()`. Extend the
-  single canonical `~/catalog.yml` (merge with `add ... -o ~/catalog.yml`); never spawn a new catalog file.
+  single canonical `~/.geodatacatalog/catalog.yml` (merge with `add ... -o ~/.geodatacatalog/catalog.yml`); never spawn a new catalog file.
 - **0 features from hand-written OGC code ≠ absent data.** geodatacatalog normalises the bbox axis
   order (lon/lat in, lat/lon on the wire); `owslib.getfeature(bbox=...)` does not. Some servers also
   reject `outputFormat=application/json` (e.g. SANDRE). Both traps disappear with `preview`/`fetch`:

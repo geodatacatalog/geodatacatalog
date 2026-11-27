@@ -532,10 +532,10 @@ geodatacatalog search "forêt"                 # FR/EN thematic search
 geodatacatalog check                          # probe every service, update SOURCES.md
 geodatacatalog layers ign_wfs --grep commune  # list the layers of a source
 geodatacatalog discover eea_sdi "land cover"  # search a CSW meta-catalogue for services
-geodatacatalog add herault_dfci ns:pistes --type WFS --endpoint <url> -o catalog.yml  # ad-hoc service
+geodatacatalog add herault_dfci ns:pistes --type WFS --endpoint <url>   # ad-hoc service (configured catalog)
 geodatacatalog preview gebco GEBCO_LATEST --open      # Folium preview on a small bbox
-geodatacatalog add gebco GEBCO_LATEST -o catalog.yml  # generate/merge a catalog.yml
-geodatacatalog init-catalog --theme soil -o soil.yml  # full catalog from a theme
+geodatacatalog add gebco GEBCO_LATEST                    # merge into the configured catalog
+geodatacatalog init-catalog --theme soil -o soil.yml     # full catalog from a theme (refuses to overwrite without --force)
 
 # Use a catalog.yml (operate on your config)
 geodatacatalog info catalog.yml                                   # list its layers
@@ -587,7 +587,7 @@ User-tunable knobs live in **one YAML file, the single source of truth** (defaul
 `geodatacatalog config` shows which file is currently in effect and the effective values; `geodatacatalog config --init [PATH]` writes an editable copy of the defaults (to `~/geodatacatalog.config.yml` unless PATH is given). A user file only overrides the keys it sets — the rest are merged over the packaged defaults.
 
 ```yaml
-catalog: ~/catalog.yml                   # default catalog for load_catalog() — visible in the home
+catalog: ~/.geodatacatalog/catalog.yml   # default catalog for load_catalog()
 cache_dir: ~/.geodatacatalog/cache       # default disk-cache directory
 cache_ttl: 604800        # disk-cache TTL in seconds (7 days)
 cache_size_limit: 10GiB  # disk-cache ceiling; entries are culled beyond this
@@ -599,7 +599,7 @@ retry_attempts: 4        # retries on timeout/connection errors and HTTP 429/5xx
 retry_delay: 2.0         # delay before the first retry (s), exponential backoff
 ```
 
-So `load_catalog()` with no argument loads `~/catalog.yml` into `~/.geodatacatalog/cache`. Constructor arguments (`cache_ttl=`, `max_workers=`…) and CLI flags (`geodatacatalog fetch <catalog> --cache-dir …`) still override the file.
+So `load_catalog()` with no argument loads `~/.geodatacatalog/catalog.yml` into `~/.geodatacatalog/cache`. Constructor arguments (`cache_ttl=`, `max_workers=`…) and CLI flags (`geodatacatalog fetch <catalog> --cache-dir …`) still override the file.
 
 To diagnose performance, a profiling script is included:
 

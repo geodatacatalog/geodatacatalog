@@ -226,7 +226,7 @@ def render_markdown(
             ">",
             f"> {len(sources)} sources · last check: {last_check} · search them with",
             '> `geodatacatalog search "forêt"` (FR/EN) and turn them into a config with',
-            "> `geodatacatalog add <source> <layer> -o catalog.yml`.",
+            "> `geodatacatalog add <source> <layer>` (writes the configured catalog).",
             "",
         ]
     else:

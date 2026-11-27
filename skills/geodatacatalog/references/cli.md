@@ -23,8 +23,8 @@ Prints type, provider, coverage, themes, endpoint, auth, status, notes and the n
 Use it especially for meta-catalogues and download/registry sources.
 
 `<source>` must be a **registry id**. `unknown source id` usually means the string is a **provider
-key of `~/catalog.yml`** instead — same spelling, different namespace (the two often coincide, but
-not always). Then use `geodatacatalog info ~/catalog.yml --grep <x>` / grep the YAML instead of
+key of `~/.geodatacatalog/catalog.yml`** instead — same spelling, different namespace (the two often coincide, but
+not always). Then use `geodatacatalog info ~/.geodatacatalog/catalog.yml --grep <x>` / grep the YAML instead of
 `show`/`layers`.
 
 ### `layers` — list a source's layers/collections
@@ -47,21 +47,23 @@ Finds services not in the registry; results give service URLs to feed into `add 
 
 ### `add` — add layers to a catalog.yml (creates/merges)
 ```
-geodatacatalog add <source_id> <layer> -o ~/catalog.yml
-geodatacatalog add <source_id> <layer> -o ~/catalog.yml
-geodatacatalog add <name> <layer> --type WFS --endpoint https://... -o ~/catalog.yml
+geodatacatalog add <source_id> <layer>                        # writes the configured catalog
+geodatacatalog add <source_id> <layer> -o other.yml           # explicit target
+geodatacatalog add <name> <layer> --type WFS --endpoint https://...
 ```
 Options: `source` + `layers...` (positional); for ad-hoc services: `--type {WFS|WMS|WMTS|WCS|STAC|REST}`
 and `--endpoint <url>` (both required together), `--auth {none|api_key|oauth}`.
-Without `-o/--output`, prints the YAML block instead of writing.
+`-o/--output` defaults to the `catalog` setting (never a hard-coded path); `--stdout` prints the
+YAML block instead of writing.
 Generated blocks are validated with `load_catalog()` before being written.
 
 ### `init-catalog` — full catalog from a theme
 ```
-geodatacatalog init-catalog --theme <theme> -o ~/catalog.yml
-geodatacatalog init-catalog --theme <theme> --coverage <scope> -o ~/catalog.yml
+geodatacatalog init-catalog --theme <theme> -o ~/.geodatacatalog/catalog.yml
+geodatacatalog init-catalog --theme <theme> --coverage <scope> -o ~/.geodatacatalog/catalog.yml
 ```
-Options: `--theme` (repeatable), `--coverage <scope>`, `--include-failing`, `-o/--output`.
+Options: `--theme` (repeatable), `--coverage <scope>`, `--include-failing`, `-o/--output`
+(default: the `catalog` setting), `--force` (overwrite an existing file).
 
 ### `preview` — fetch one layer on a small bbox → Folium HTML
 ```
@@ -84,10 +86,10 @@ geodatacatalog md                    # regenerate SOURCES.md without probing
 
 ## Use (operate on your catalog.yml)
 
-**Canonical file: `~/catalog.yml` (cache `~/.geodatacatalog/cache`).** Always target it; never
+**Canonical file: `~/.geodatacatalog/catalog.yml` (cache `~/.geodatacatalog/cache`).** Always target it; never
 create a new catalog elsewhere. The `catalog` positional and `--cache-dir` are now **optional**:
 without them the commands use the `catalog` / `cache_dir` settings of `geodatacatalog.config.yml`
-(`~/catalog.yml` and `~/.geodatacatalog/cache` by default) — so plain `geodatacatalog info` /
+This *is* the single source of truth: no command hard-codes the path — so plain `geodatacatalog info` /
 `geodatacatalog fetch ...` already hit the canonical file. `--plugin-dir` (repeatable) adds extra
 dirs for `.py` plugins.
 

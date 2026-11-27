@@ -8,7 +8,7 @@ Quickstart::
 
     from geodatacatalog import load_catalog, GeoRequest
 
-    catalog = load_catalog("catalog.yml")
+    catalog = load_catalog()   # the `catalog` setting
     request = GeoRequest(bbox=(1.42, 43.56, 1.46, 43.59),
                          datetime="2024-06-01/2024-08-31")
     results = catalog.fetch(request, layers=["ign__communes"])

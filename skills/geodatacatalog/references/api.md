@@ -7,11 +7,11 @@ from geodatacatalog import load_catalog, GeoRequest
 ## `load_catalog(path=None, cache_dir=None, ..., settings=None, config_path=None)`
 
 Loads a `catalog.yml` (YAML + `${VAR}` / `${VAR:-default}` env-var interpolation) and returns a
-`GeoDataCatalog`. With **no arguments** it loads `~/catalog.yml` with the cache dir from
+`GeoDataCatalog`. With **no arguments** it loads `~/.geodatacatalog/catalog.yml` with the cache dir from
 `geodatacatalog.config.yml` (default `~/.geodatacatalog/cache`) — the usual call is `load_catalog()`.
 
 ```python
-catalog = load_catalog()            # ~/catalog.yml + settings defaults
+catalog = load_catalog()            # ~/.geodatacatalog/catalog.yml + settings defaults
 catalog.info()                 # DataFrame indexed by layer_id (.loc[id] works)
 catalog.info(layer="sa:Sage_FXX")      # filter: layer id or provider identifier
 catalog.layers                 # dict of layer_id -> layer
@@ -135,7 +135,7 @@ fields relevant to that layer (`bbox`, `crs`, `max_features`; `+ resolution/zoom
 `+ datetime` for temporal layers). TTL = `cache_ttl` in `geodatacatalog.config.yml`.
 
 ```python
-catalog = load_catalog()              # ~/catalog.yml + settings defaults
+catalog = load_catalog()              # ~/.geodatacatalog/catalog.yml + settings defaults
 catalog.fetch(request, no_cache=True)     # bypass for one call
 catalog.clear_cache("<layer_id>")      # or clear_cache() for everything
 ```
