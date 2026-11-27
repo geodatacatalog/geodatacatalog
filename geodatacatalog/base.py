@@ -17,7 +17,8 @@ import xarray as xr
 
 from .request import GeoRequest
 from .settings import Settings, default_settings
-from .utils import _export_dataset_to_raster, _gdf_to_geojson_features
+from .utils import (_attach_legend, _export_dataarray_to_raster,
+                    _export_dataset_to_raster, _gdf_to_geojson_features)
 
 log = logging.getLogger(__name__)
 
@@ -170,7 +171,7 @@ class LayerResult:
             suffix = path.suffix or ".gpkg"
             self.data.to_file(path.with_suffix(suffix), driver="GPKG")
         elif isinstance(self.data, xr.DataArray):
-            self.data.rio.to_raster(path.with_suffix(".tif"))
+            _export_dataarray_to_raster(self.data, path.with_suffix(".tif"))
         else:
             assert isinstance(self.data, xr.Dataset)
             _export_dataset_to_raster(self.data, path.with_suffix(".tif"))
@@ -195,6 +196,8 @@ class BaseLayer(ABC):
         self.kwargs = kwargs
         # Wired to the catalog's settings when the layer joins a GeoDataCatalog.
         self.settings: Settings = settings if settings is not None else default_settings()
+
+
 
     @property
     @abstractmethod
@@ -238,6 +241,13 @@ class BaseLayer(ABC):
             data = self._fetch_sync(request)
         log.info(f"[{self.layer_id}] ✓ {domain} responded in {time.monotonic() - t0:.1f}s")
 
+        # A static legend declared in catalog.yml applies to every provider that
+        # did not attach its own (WCS, single-granule plugins, HDF…). The legend
+        # is then exported as a GDAL RAT next to the pixels.
+        legend = getattr(getattr(self, "product", None), "legend", None)
+        if legend:
+            data = _attach_legend(data, legend)
+
         if self.cacheable and not getattr(cache, '_is_noop', False):
             if _is_empty_result(data):
                 log.info(f"[{self.layer_id}] empty result — not cached")
@@ -270,6 +280,12 @@ class BaseLayer(ABC):
             # The entry stores the GeoTIFF file name; resolve it against the
             # cache directory so entries survive cwd changes and dir moves.
             data = xr.open_dataarray(Path(cache.directory) / entry["file"])
+            # Cached GeoTIFFs don't carry the legend attribute (a RAT is not
+            # surfaced by rioxarray), so restore it from the entry or config.
+            legend = entry.get("legend") or getattr(
+                getattr(self, "product", None), "legend", None)
+            if legend:
+                data = _attach_legend(data, legend)
         elif kind == LayerKind.STAC_ITEMS:
             import pystac
             data = [pystac.Item.from_dict(d) for d in entry["items"]]
@@ -294,6 +310,10 @@ class BaseLayer(ABC):
             else:
                 data.rio.to_raster(cache_path, driver="GTiff")
             entry = {"kind": kind.value, "file": cache_path.name}
+            if data.attrs.get("legend"):
+                # Keep runtime-derived legends (CF flags, STAC classes) across
+                # cache hits, so a cached layer still exports its RAT.
+                entry["legend"] = data.attrs["legend"]
         elif kind == LayerKind.STAC_ITEMS:
             entry = {"kind": kind.value, "items": [item.to_dict() for item in data]}
         else:

@@ -369,6 +369,47 @@ def _cog_data_bands(items: list) -> list[str]:
     return out
 
 
+def _legend_from_classification(items: list) -> dict | None:
+    """Legend from the STAC Classification Extension, when the server ships one.
+
+    ``classification:classes`` is a standard list of class objects
+    (``{value, name|description, color_hint}``) attached to an item asset, an
+    item, or a collection's ``item_assets``. Returned as the normalised
+    ``{value: {label, color}}`` mapping, or ``None`` when no class is exposed.
+    """
+    def _classes(container) -> list | None:
+        if not isinstance(container, dict):
+            return None
+        classes = container.get("classification:classes")
+        return classes if isinstance(classes, list) and classes else None
+
+    for item in items:
+        for asset in (getattr(item, "assets", {}) or {}).values():
+            classes = _classes(getattr(asset, "extra_fields", {}) or {})
+            if classes:
+                break
+        else:
+            classes = _classes(getattr(item, "properties", {}) or {})
+        if not classes:
+            continue
+        legend: dict[int, dict] = {}
+        for i, cls in enumerate(classes, start=1):
+            if not isinstance(cls, dict):
+                continue
+            try:
+                value = int(cls.get("value"))
+            except (TypeError, ValueError):
+                value = i
+            label = cls.get("name") or cls.get("description") or str(value)
+            color = cls.get("color_hint") or cls.get("color-hint")
+            entry: dict = {"label": str(label)}
+            if color:
+                entry["color"] = color if str(color).startswith("#") else f"#{color}"
+            legend[value] = entry
+        return legend or None
+    return None
+
+
 def _asset_hrefs(items: list, bands: list[str] | None) -> list[str]:
     """The href(s) odc.stac would have tried to read for this item/band selection.
 
@@ -844,6 +885,21 @@ class STACLayer(BaseLayer):
             for var in ds.data_vars.values():
                 var.attrs["legend"] = legend
             ds.attrs["legend"] = legend
+        if not self.product.legend:
+            auto_legend = _legend_from_classification(items)
+            if auto_legend:
+                import numpy as np
+                legend = _normalise_legend(auto_legend)
+                attached = False
+                for var in ds.data_vars.values():
+                    # Only categorical (integer) bands get a class table.
+                    if np.issubdtype(var.dtype, np.integer):
+                        var.attrs.setdefault("legend", legend)
+                        attached = True
+                if attached:
+                    ds.attrs.setdefault("legend", legend)
+                    log.info(f"[{self.layer_id}] legend from STAC classification "
+                             f"({len(legend)} classes)")
         return ds
 
     def download(self, items, request: GeoRequest, dest, bands: list[str] | None = None) -> list[Path]:

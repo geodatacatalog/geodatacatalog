@@ -9,7 +9,7 @@ import pandas as pd
 import xarray as xr
 
 from .request import GeoRequest
-from .utils import _export_dataset_to_raster
+from .utils import _export_dataarray_to_raster, _export_dataset_to_raster
 from .viz import _explore_layers
 
 log = logging.getLogger(__name__)
@@ -484,7 +484,7 @@ class CatalogResults:
                         data.to_file(path, driver=drivers.get(suffix, "GPKG"))
                     elif isinstance(data, xr.DataArray):
                         path = output_dir / f"{stem}.{fmt or 'tif'}"
-                        data.rio.to_raster(path)
+                        _export_dataarray_to_raster(data, path)
                     elif isinstance(data, xr.Dataset):
                         suffix = fmt or "tif"
                         path = output_dir / f"{stem}.{suffix}"
@@ -540,7 +540,7 @@ class CatalogResults:
                     for i, da in enumerate(data):
                         pid = da.attrs.get("polygon_id", i)
                         path = output_dir / f"{layer_id}_{pid}.{fmt or 'tif'}"
-                        da.rio.to_raster(path)
+                        _export_dataarray_to_raster(da, path)
                         log.info(f"[{layer_id}] → {path}")
                 elif isinstance(data[0], _pystac.Item):
                     path = output_dir / f"{layer_id}.json"
@@ -551,7 +551,7 @@ class CatalogResults:
 
             elif isinstance(data, xr.DataArray):
                 path = output_dir / f"{layer_id}.{fmt or 'tif'}"
-                data.rio.to_raster(path)
+                _export_dataarray_to_raster(data, path)
                 log.info(f"[{layer_id}] → {path}")
 
             elif isinstance(data, xr.Dataset):
