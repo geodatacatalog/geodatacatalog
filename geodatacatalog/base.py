@@ -194,9 +194,56 @@ class BaseLayer(ABC):
         self.url = url
         self.timeout: int = int(kwargs.get('timeout', 60))
         self.kwargs = kwargs
+        #: Per-layer request defaults (``defaultRequest`` in catalog.yml): a
+        #: ``{bbox, datetime, crs, resolution, bands, …}`` mapping merged into any
+        #: incoming GeoRequest. Lets a catalog group several "sample" layers with
+        #: their own AOI/date and fetch them all in one ``catalog.fetch()``.
+        self.default_request: dict = dict(kwargs.get("default_request") or {})
+        #: Free-form labels (``tags:`` in catalog.yml) used to select layers by
+        #: group from the CLI (``geodatacatalog fetch --tag <tag>``).
+        self.tags: list[str] = list(kwargs.get("tags") or [])
+        #: Export format override for this layer (``exportFormat: nc``), when the
+        #: output is not a plain GeoTIFF (e.g. a multi-step NetCDF time series).
+        self.export_format: str | None = kwargs.get("export_format")
         # Wired to the catalog's settings when the layer joins a GeoDataCatalog.
         self.settings: Settings = settings if settings is not None else default_settings()
 
+    #: GeoRequest fields a layer is allowed to override through ``defaultRequest``.
+    _DEFAULT_REQUEST_FIELDS = frozenset({
+        "bbox", "datetime", "crs", "resolution", "bands", "max_features",
+        "zoom", "sort_by", "cloud_cover",
+    })
+
+    def effective_request(self, request):
+        """``request`` with this layer's ``defaultRequest`` overlays applied.
+
+        Layer defaults are **fallbacks**: a field the caller explicitly asked
+        for (``GeoRequest.explicit``, inferred from the values actually given)
+        is never overridden — e.g. ``fetch --bbox …`` beats a layer's pinned
+        bbox. Fields left at their defaults take the layer's value (that is how
+        a sample catalog pins its own AOI/date while a single ``fetch`` runs).
+        ``bbox`` is normalised to a tuple of floats. Unknown keys are ignored.
+        """
+        defaults = getattr(self, "default_request", None)
+        if not defaults or request is None:
+            return request
+        import dataclasses
+        explicit = getattr(request, "explicit", None) or frozenset()
+        overrides = {}
+        for key, value in defaults.items():
+            key = str(key)
+            key = "".join("_" + c.lower() if c.isupper() else c for c in key).lstrip("_")
+            if key not in self._DEFAULT_REQUEST_FIELDS or value is None:
+                continue
+            if key in explicit:
+                continue
+            if key == "bbox":
+                value = tuple(float(v) for v in value)
+            elif key == "resolution" and value == "native":
+                value = 0  # 0 = keep the source's native pixel size (None would
+                #            be re-derived from the bbox by GeoRequest)
+            overrides[key] = value
+        return dataclasses.replace(request, **overrides) if overrides else request
 
     def _report_progress(self, fetched: int, total: int | None = None,
                          unit: str | None = None) -> None:

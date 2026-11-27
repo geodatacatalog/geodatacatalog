@@ -56,6 +56,7 @@ _KNOWN_PRODUCT_KEYS = {
     "format", "zoom", "version", "tile_matrix_set", "url_template", "manifest",
     "frames", "frame_time", "max_zoom", "tile_size", "subdomains", "tags",
     "page_size", "auto_grid", "grid_max_features", "grid_max_depth", "grid_workers",
+    "hdf", "default_request", "export_format", "source", "itemFilter", "item_filter",
 } | _KNOWN_SEARCH_KEYS
 
 
@@ -409,6 +410,10 @@ def load_catalog(
                 # Keep the human description from catalog.yml on the layer so
                 # `catalog.info()` can expose it (it carries the curated hints).
                 layer.description = str(product_cfg.get("description") or "")
+                # Optional per-layer fetch defaults / grouping / export format.
+                layer.default_request = dict(product_cfg.get("defaultRequest") or {})
+                layer.tags = list(product_cfg.get("tags") or [])
+                layer.export_format = product_cfg.get("exportFormat") or None
             except Exception as exc:
                 log.warning(f"[{provider_name}] could not create layer {layer_id}: {exc}")
 

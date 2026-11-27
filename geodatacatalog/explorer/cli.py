@@ -373,30 +373,49 @@ def cmd_fetch(args) -> int:
         request = GeoRequest(aoi_gdf=gpd.read_file(args.aoi), datetime=args.datetime,
                              crs=args.crs, resolution=args.resolution)
     else:
-        if args.bbox is None:
+        no_bbox_given = args.bbox is None
+        if no_bbox_given:
             print("warning: no --bbox/--aoi given — using the Toulouse test bbox "
                   "(1.40,43.55,1.50,43.65). Pass --bbox/--aoi to target your area.",
                   file=sys.stderr)
             args.bbox = _DEFAULT_PREVIEW_BBOX
         bbox = tuple(float(x) for x in args.bbox.split(","))
         request = GeoRequest(bbox=bbox, datetime=args.datetime,
-                             crs=args.crs, resolution=args.resolution)
+                             crs=args.crs, resolution=args.resolution,
+                             # no --bbox: keep each layer's pinned defaultRequest
+                             explicit=frozenset() if no_bbox_given else None)
 
-    targets = args.layer or list(catalog.layers)
+    targets = args.layer or [
+        lid for lid, layer in catalog.layers.items()
+        if not args.tag or set(args.tag) & set(getattr(layer, "tags", []) or [])
+    ]
+    if args.tag and not targets:
+        print(f"no layer tagged {args.tag} in {args.catalog}", file=sys.stderr)
+        return 1
     log.info(f"Fetching {len(targets)} layer(s) over bbox={request.bbox} "
              f"datetime={request.datetime} — this can take a while for wide WFS extents...")
     try:
-        results = catalog.fetch(request, layers=args.layer or None, no_cache=args.no_cache)
+        results = catalog.fetch(request, layers=targets, no_cache=args.no_cache)
     except ValueError as exc:      # unknown/ambiguous layer id
         print(exc, file=sys.stderr)
         return 1
     print(results)
+    if getattr(results, "errors", None):
+        for lid, err in results.errors.items():
+            print(f"  ! {lid}: {err}", file=sys.stderr)
+    if args.load:
+        print("loading raster data (STAC items → arrays)…", file=sys.stderr)
+        results = results.load()
 
     if args.output:
         formats = None
-        if args.format:
-            keys = args.layer or list(results.keys())
-            formats = {lid: args.format for lid in keys}
+        if args.format or any(getattr(catalog.layers.get(lid), "export_format", None)
+                              for lid in results.keys()):
+            formats = {}
+            for lid in results.keys():
+                layer = catalog.layers.get(lid)
+                formats[lid] = (getattr(layer, "export_format", None)
+                                or args.format or "tif")
         results.export(args.output, formats=formats)
         print(f"\nexported → {args.output}/")
     if args.explore:
@@ -526,6 +545,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("fetch", help="fetch layers from a catalog.yml and export them")
     _catalog_opts(p)
     p.add_argument("-l", "--layer", action="append", help="layer id to fetch (repeatable; default all)")
+    p.add_argument("--tag", action="append",
+                   help="only layers carrying this tag (repeatable; `tags:` in catalog.yml)")
+    p.add_argument("--load", action="store_true",
+                   help="materialise STAC items into arrays before exporting "
+                        "(writes rasters/NetCDF instead of item JSON)")
     p.add_argument("--bbox", default=None,
                    help="minx,miny,maxx,maxy in EPSG:4326 (warning + Toulouse fallback if omitted)")
     p.add_argument("--aoi", help="vector file (geojson/gpkg); overrides --bbox and enables clipping")

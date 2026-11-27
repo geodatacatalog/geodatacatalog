@@ -451,10 +451,18 @@ class GeoDataCatalog:
                 if lid not in self.layers:
                     log.warning(f"Layer '{lid}' not found in the catalog. Available: {list(self.layers.keys())}")
             _progress.expect(layer_ids)
+            # A layer may pin its own bbox/date/resolution (`defaultRequest` in
+            # catalog.yml), so several sample layers with different AOIs can be
+            # fetched in one parallel `catalog.fetch()`.
+            requests_by_layer = {
+                lid: self.layers[lid].effective_request(request)
+                for lid in layer_ids if lid in self.layers
+            }
+            for lid, req_l in requests_by_layer.items():
+                log.info(f"[{lid}] fetch start — bbox={req_l.bbox} crs={req_l.crs}")
             tasks = {
-                lid: self.layers[lid].fetch_async(request, cache, session, parallel=parallel)
-                for lid in layer_ids
-                if lid in self.layers
+                lid: self.layers[lid].fetch_async(req_l, cache, session, parallel=parallel)
+                for lid, req_l in requests_by_layer.items()
             }
             if parallel:
                 results_raw = await asyncio.gather(*tasks.values(), return_exceptions=True)

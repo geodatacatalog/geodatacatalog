@@ -23,7 +23,9 @@ def _load_stac(layers: dict, items: list, request, layer_id: str, bands=None):
         raise KeyError(f"Layer '{layer_id}' absent du catalogue")
     if not isinstance(layer, STACLayer):
         raise TypeError(f"'{layer_id}' n'est pas un STACLayer")
-    return layer.load(items, request, bands=bands)
+    # A layer can pin its own bbox/date (`defaultRequest`) — load with the same
+    # effective request it was searched with, not the catalog-wide one.
+    return layer.load(items, layer.effective_request(request), bands=bands)
 
 
 def _filter_by_polygon_id(data, polygon_id, request):

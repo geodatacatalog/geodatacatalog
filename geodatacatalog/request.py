@@ -11,6 +11,8 @@ from typing import Any, Literal
 import geopandas as gpd
 from shapely.geometry import box
 
+_DEFAULT_CRS = "EPSG:3857"
+
 def _resolution_from_bbox(bbox: tuple, crs: str = "EPSG:4326") -> float:
     """Natural resolution derived from the bbox via XYZ/WMTS zoom levels.
 
@@ -63,10 +65,16 @@ class GeoRequest:
             server does not report one). Handy to drive a tqdm bar. Exceptions
             raised by the callback are swallowed so a broken progress bar can
             never break a fetch. Not part of the cache key.
+        explicit: Names of the fields the caller really asked for; a layer's
+            ``defaultRequest`` (``catalog.yml``) never overrides them. Inferred
+            from the values actually supplied when left to ``None`` (``bbox``
+            and ``aoi_gdf`` always count, as they are required). Pass an empty
+            set to let every layer default win — that is how the CLI keeps the
+            per-layer AOIs of a sample catalog when no ``--bbox`` is given.
     """
     bbox: tuple[float, float, float, float] | None = None
     aoi_gdf: gpd.GeoDataFrame | None = None
-    crs: str | None = "EPSG:3857"
+    crs: str | None = _DEFAULT_CRS
     resolution: float | None = None
     datetime: str | None = None
     max_features: int | None = None
@@ -76,8 +84,27 @@ class GeoRequest:
     polygon_id: Any = None
     zoom: int | None = None
     on_progress: Any = None
+    explicit: frozenset[str] | None = None
+
+    #: Fields a layer may pin through ``defaultRequest`` (see BaseLayer).
+    _DEFAULTABLE_FIELDS = (
+        "resolution", "datetime", "max_features", "bands", "sort_by",
+        "cloud_cover", "zoom",
+    )
 
     def __post_init__(self):
+        if self.explicit is None:
+            provided = set()
+            if self.bbox is not None:
+                provided.add("bbox")
+            if self.aoi_gdf is not None:
+                provided.update({"bbox", "aoi_gdf"})
+            if self.crs not in (None, _DEFAULT_CRS):
+                provided.add("crs")
+            provided.update(
+                f for f in self._DEFAULTABLE_FIELDS if getattr(self, f) is not None
+            )
+            self.explicit = frozenset(provided)
         if self.bbox is None and self.aoi_gdf is not None:
             self.bbox = tuple(self.aoi_gdf.to_crs("EPSG:4326").total_bounds.tolist())
         elif self.bbox is None:
