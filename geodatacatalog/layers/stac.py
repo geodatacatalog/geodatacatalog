@@ -647,12 +647,18 @@ class STACLayer(BaseLayer):
                  aws_config: dict | None = None,
                  no_sign_request: bool = False,
                  hdf: dict | None = None,
+                 item_filter: str | None = None,
+                 raw_search: bool = False,
                  **kwargs):
         super().__init__(layer_id, url, **kwargs)
         self.search = SimpleNamespace(
             static=static,
             sort_by=sort_by,
         )
+        #: Skip pystac-client and POST /search directly (APIs whose landing page
+        #: sits behind a WAF that rate-limits — Copernicus Data Space). Also set
+        #: automatically after a WAF error (`rawStac: true` in catalog.yml).
+        self.raw_search = raw_search
         self.auth = SimpleNamespace(
             headers=headers or {},
             aws_config=aws_config,
@@ -668,6 +674,8 @@ class STACLayer(BaseLayer):
             image_coverage_threshold=image_coverage_threshold,
             #: HDF4/HDF5/NetCDF granule reading spec (``hdf:`` in catalog.yml).
             hdf=hdf or {},
+            #: Regex kept on the returned item ids (e.g. pick one sensor/product).
+            item_filter=item_filter,
         )
 
     async def fetch_async(self, request, _cache, _session, parallel=True):
@@ -1494,12 +1502,21 @@ class STACLayer(BaseLayer):
         from shapely.geometry import mapping
 
         url = self.url.rstrip("/").removesuffix("/search")
-        try:
-            catalog = pystac_client.Client.open(url, headers=self.auth.headers)
-            searchable = True
-        except Exception as e:  # ClientTypeError: a static Collection, not a Catalog
-            log.info(f"[{self.layer_id}] no STAC API at {url} ({e}) → static catalogue mode")
-            catalog, searchable = None, False
+        if self.raw_search:
+            catalog, searchable = None, True
+        else:
+            try:
+                catalog = pystac_client.Client.open(url, headers=self.auth.headers)
+                searchable = True
+            except _ClientTypeError as e:  # a static Collection / catalogue JSON, not an API
+                log.info(f"[{self.layer_id}] no STAC API at {url} ({e}) → static catalogue mode")
+                catalog, searchable = None, False
+            except Exception as e:
+                # A 5xx/429 on the landing page (CMR occasionally 503s) must not
+                # be mistaken for a static catalogue: search the endpoint directly.
+                log.info(f"[{self.layer_id}] STAC landing page unavailable ({e}) → "
+                         f"direct POST /search")
+                catalog, searchable = None, True
 
         # Candidate pool fetched from the STAC API, independent from the final item
         # count the caller wants (request.max_features): sort_by (cloud_cover, date)
@@ -1533,11 +1550,20 @@ class STACLayer(BaseLayer):
         log.info(f"[{self.layer_id}] STAC search datetime={base_params.get('datetime', 'static')}")
 
         def _search(params: dict) -> list:
+            if self.raw_search or catalog is None:
+                return self._raw_stac_search(url, params)
             try:
                 return list(catalog.search(**params).items())
             except _StacNotSearchable:
                 raise  # no ITEM_SEARCH conformance → caller falls back to static mode
-            except _StacAPIError:
+            except _StacAPIError as e:
+                # Copernicus Data Space: landing document behind a WAF → 429 on every
+                # pystac-client call, while POST /search works. Retry it directly.
+                if "WAF" in str(e) or "429" in str(e):
+                    log.info(f"[{self.layer_id}] pystac search blocked by WAF → "
+                             f"direct POST /search fallback")
+                    self.raw_search = True  # don't touch the landing page again
+                    return self._raw_stac_search(url, params)
                 raise  # bubble up to the retry decorator
             except Exception as e:
                 if sys.gettrace() is not None:
@@ -1562,6 +1588,14 @@ class STACLayer(BaseLayer):
             log.info(f"[{self.layer_id}] no items in window {search_params['datetime']} "
                      f"→ retrying without datetime (annual/static product?)")
             items = _search({k: v for k, v in search_params.items() if k != "datetime"})
+        if self.product.item_filter:
+            import re as _re
+            pattern = _re.compile(self.product.item_filter)
+            kept = [it for it in items if pattern.search(it.id)]
+            log.info(f"[{self.layer_id}] itemFilter {self.product.item_filter!r}: "
+                     f"{len(kept)}/{len(items)} item(s) kept")
+            items = kept
+
         log.info(f"[{self.layer_id}] STAC search → {len(items)} items")
 
         cloud_cover = request.cloud_cover if request.cloud_cover is not None else self.product.cloud_cover
@@ -1589,6 +1623,52 @@ class STACLayer(BaseLayer):
             items = items[:request.max_features]
 
         return items
+
+    def _raw_stac_search(self, url: str, params: dict) -> list:
+        """Search a STAC API with a direct ``POST /search``, bypassing pystac-client.
+
+        Some APIs (Copernicus Data Space) put their landing document behind a WAF
+        that rate-limits aggressively, while ``POST /search`` answers fine.
+        ``pystac_client.Client.open`` reads the landing page, so every search trips
+        the WAF ("WAF: Rate limit exceeded", HTTP 429). This fallback talks to the
+        search endpoint straight — same item JSON, same pagination links.
+        """
+        import pystac
+        import requests
+
+        headers = {"Content-Type": "application/json", "Accept": "application/geo+json"}
+        headers.update(self.auth.headers or {})
+        headers.setdefault("User-Agent", getattr(self.settings, "user_agent", "geodatacatalog"))
+
+        page_size = int(params.get("max_items") or 100)
+        body = {k: v for k, v in params.items() if k != "max_items"}
+        body["limit"] = min(page_size, 250)
+        endpoint = url.rstrip("/") + "/search"
+        method, href, payload = "POST", endpoint, body
+
+        items: list = []
+        for _ in range(10):
+            if method == "POST":
+                resp = requests.post(href, json=payload, headers=headers, timeout=60)
+            else:
+                resp = requests.get(href, headers=headers, timeout=60)
+            if resp.status_code >= 400:
+                raise _StacAPIError.from_response(resp)
+            doc = resp.json()
+            for feature in doc.get("features") or []:
+                items.append(pystac.Item.from_dict(feature, href=href))
+            if len(items) >= page_size:
+                break
+            nxt = next((l for l in doc.get("links") or [] if l.get("rel") == "next"), None)
+            if not nxt:
+                break
+            method = (nxt.get("method") or "GET").upper()
+            href = nxt.get("href") or endpoint
+            if nxt.get("body"):
+                payload = {**body, **nxt["body"]}  # `merge: true` semantics
+            elif method == "POST":
+                payload = body
+        return items[:page_size]
 
     def _static_search(self, request: GeoRequest) -> list:
         """Item search over a *static* STAC catalogue (a JSON tree, no STAC API).

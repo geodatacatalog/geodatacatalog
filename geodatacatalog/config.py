@@ -45,7 +45,7 @@ _KNOWN_SEARCH_KEYS = {
     "bbox_params", "bbox_param", "bbox_key", "params", "data_key", "lon_field",
     "lat_field", "geometry_field", "point_query", "paginate", "datetime_param",
     "datetime_template", "query_param", "timeout",
-    "api_endpoints", "mirrors", "hedge_timeout", "endpoint_ttl",
+    "api_endpoints", "mirrors", "hedge_timeout", "endpoint_ttl", "raw_stac",
 }
 
 #: Keys accepted in a ``products.<name>:`` block. A product may override most
@@ -180,6 +180,8 @@ def _build_layer(search_type: str, layer_id: str, api_endpoint: str,
             aws_config=aws_config,
             no_sign_request=no_sign_request,
             hdf=dict(product_cfg.get("hdf") or {}),
+            item_filter=product_cfg.get("itemFilter") or product_cfg.get("item_filter"),
+            raw_search=bool(search_cfg.get("rawStac") or search_cfg.get("raw_stac")),
         )
     if search_type == "WFS":
         wfs_kwargs = {}
