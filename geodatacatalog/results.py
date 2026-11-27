@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 
 import geopandas as gpd
+import numpy as np
 import pandas as pd
 import xarray as xr
 
@@ -193,8 +194,26 @@ class CatalogResults:
         if layer_id is not None:
             new_data[layer_id] = _load_and_clip(layer_id, self._data[layer_id])
         else:
-            for lid, data in self._data.items():
-                if isinstance(data, list) and data:
+            pending = {
+                lid: data for lid, data in self._data.items()
+                if isinstance(data, list) and data
+            }
+            # Rasters load in parallel: each STAC layer is an independent read.
+            workers = 1
+            if self._catalog is not None:
+                workers = max(1, min(getattr(self._catalog, "max_workers", 4) or 4, len(pending)))
+            if workers > 1:
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futures = {lid: pool.submit(_load_and_clip, lid, data)
+                               for lid, data in pending.items()}
+                    for lid, fut in futures.items():
+                        try:
+                            new_data[lid] = fut.result()
+                        except Exception as e:
+                            log.warning(f"[{lid}] load failed: {e}")
+            else:
+                for lid, data in pending.items():
                     try:
                         new_data[lid] = _load_and_clip(lid, data)
                     except Exception as e:
@@ -940,7 +959,22 @@ def _clip_to_aoi(data, aoi_gdf: gpd.GeoDataFrame):
     """Clip the result to the AOI GeoDataFrame (vector or raster)."""
     try:
         if isinstance(data, gpd.GeoDataFrame):
-            return gpd.clip(data, aoi_gdf.to_crs(data.crs))
+            aoi = aoi_gdf.to_crs(data.crs)
+            if len(data) > 1000:
+                # Exact clipping is O(n) against a detailed polygon — pre-filter
+                # with the spatial index: features fully inside are kept as-is,
+                # only the ones crossing the boundary go through gpd.clip.
+                union = aoi.union_all()
+                # NB: sindex.query evaluates predicate(input_geom, tree_geom), so
+                # "contains" selects the data geometries *inside* the AOI union.
+                inside = data.sindex.query(union, predicate="contains")
+                crossing = data.sindex.query(union.boundary, predicate="intersects")
+                crossing = crossing[~np.isin(crossing, inside)]
+                parts = [data.iloc[inside]]
+                if len(crossing):
+                    parts.append(gpd.clip(data.iloc[crossing], aoi))
+                return pd.concat(parts, ignore_index=True)
+            return gpd.clip(data, aoi)
         elif isinstance(data, xr.DataArray):
             crs = data.rio.crs
             if crs is None:
