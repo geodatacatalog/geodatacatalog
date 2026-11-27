@@ -4731,3 +4731,105 @@
     latency_ms: 879
     checked_at: '2026-11-17'
     detail: STAC JSON OK
+- id: eodc
+  name: EODC STAC (Copernicus EMS / GFM)
+  type: stac
+  endpoint: https://stac.eodc.eu/api/v1
+  provider: EODC / TU Wien
+  coverage: global
+  themes:
+  - flood
+  - water
+  - satellite
+  auth: none
+  test:
+    collection: GFM
+  notes: 'EODC STAC API. Collection GFM serves the Copernicus EMS Global Flood Monitoring
+    product: ensemble_flood_extent / ensemble_water_extent / ensemble_likelihood as COGs on
+    Equi7Grid (EPSG:27704 for EU020M). Spatial + datetime search works, windowed COG reads
+    are anonymous. Also hosts Sentinel-1 derived products.'
+  summary: EODC STAC — Copernicus EMS Global Flood Monitoring (GFM) COGs, plus Sentinel-1 products.
+- id: nsidc_cprd
+  name: NASA CMR-STAC (NSIDC_CPRD)
+  type: stac
+  endpoint: https://cmr.earthdata.nasa.gov/cloudstac/NSIDC_CPRD
+  provider: NASA Earthdata / NSIDC
+  coverage: global
+  themes:
+  - snow
+  - soil
+  - climate
+  auth: oauth
+  auth_url: https://urs.earthdata.nasa.gov/users/new
+  test:
+    collection: MOD10A1_61
+  notes: 'NSIDC cloud STAC: MOD10A1/MOD10A2 (snow, HDF4-EOS), SMAP L4 (SPL4SMGP/SPL4SMAU,
+    HDF5). Assets are scientific granules, not COGs — set the free Earthdata token in the
+    catalog auth block and declare `hdf: {subdataset: ...}` so geodatacatalog reads the
+    window through GDAL. SMAP HDF5 has no embedded georeferencing: add
+    `ullr: [-17367530.44, 7314540.35, 17367530.44, -7314540.35]` + `srs: EPSG:6933`.'
+  summary: NSIDC cloud STAC — MODIS snow (MOD10A1) and SMAP L4 (HDF4/HDF5 granules).
+- id: ges_disc
+  name: NASA CMR-STAC (GES_DISC)
+  type: stac
+  endpoint: https://cmr.earthdata.nasa.gov/cloudstac/GES_DISC
+  provider: NASA Earthdata / GES DISC
+  coverage: global
+  themes:
+  - precipitation
+  - water
+  - climate
+  auth: oauth
+  auth_url: https://urs.earthdata.nasa.gov/users/new
+  test:
+    collection: GPM_3IMERGHH_07
+  notes: 'GES DISC cloud STAC: GPM IMERG DF/DL/HH (NetCDF4 / HDF5). Assets are granules
+    without georeferencing — declare `hdf: {subdataset: Grid/precipitation, ullr: [-180,-90,180,90]}`
+    in the catalog. IMERG HH is one file per 30 min; use `hdf.multitem: true` to stack a day.'
+  summary: GES DISC cloud STAC — GPM IMERG precipitation (NetCDF4 / HDF5 granules).
+- id: gleam_sftp
+  name: GLEAM v4 (SFTP)
+  type: registry
+  endpoint: sftp://aether.ugent.be:2225
+  provider: Ghent University / GLEAM
+  coverage: global
+  themes:
+  - evapotranspiration
+  - climate
+  - water
+  auth: api_key
+  notes: 'GLEAM v4.3a/b distributed over SFTP (aether.ugent.be:2225, free account: set
+    GLEAM_SFTP_HOST/PORT/USER/PASSWORD). Monthly files live under
+    data/v4.3a/monthly/<variable>/<var>_<year>_GLEAM_v4.3a_MO.nc (E = actual evaporation).
+    Use the granule_file.py plugin with a `source.sftp` block to fetch + subset them.'
+  summary: GLEAM v4 evapotranspiration — SFTP distribution (monthly NetCDF per variable).
+- id: fao_hwsd
+  name: FAO Harmonized World Soil Database v2 (HWSD2)
+  type: registry
+  endpoint: https://s3.eu-west-1.amazonaws.com/data.gaezdev.aws.fao.org/HWSD/HWSD2_RASTER.zip
+  provider: FAO / GAEZ
+  coverage: global
+  themes:
+  - soil
+  auth: none
+  notes: 'HWSD2 raster archive (22 MB, zipped BIL, ~1 km). Fetch it with the granule_file.py
+    plugin (`source: {url: ..., member: HWSD2.bil, subdataset: HWSD2.bil}`) then crop: the
+    .bil values are MU_GLOBAL soil-unit ids, not a continuous variable.'
+  summary: FAO HWSD2 global soil-unit raster (1 km, zipped BIL archive).
+- id: laads
+  name: NASA LAADS DAAC (VIIRS flood / VCDWD)
+  type: registry
+  endpoint: https://nrt3.modaps.eosdis.nasa.gov/api/v2/content/archives
+  provider: NASA Earthdata / LAADS
+  coverage: global
+  themes:
+  - flood
+  - water
+  auth: oauth
+  auth_url: https://urs.earthdata.nasa.gov/users/new
+  test: {}
+  notes: 'LAADS NRT archive (directory listing API, Bearer token). VIIRS VCDWD
+    (allData/5200/VCDWD_L3_NRT/YYYY/DDD/…h18v03….h5) carries Flood_2Day_250m under
+    HDFEOS/GRIDS/Flood_Composite/Data_Fields. No STAC: use the granule_file.py plugin with
+    the exact file URL + `subdataset: Flood_Composite/Data_Fields/Flood_2Day_250m`.'
+  summary: NASA LAADS NRT — VIIRS flood (VCDWD) HDF5 granules via authenticated listing.

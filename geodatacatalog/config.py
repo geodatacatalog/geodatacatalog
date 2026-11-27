@@ -179,6 +179,7 @@ def _build_layer(search_type: str, layer_id: str, api_endpoint: str,
             headers=auth_headers or None,
             aws_config=aws_config,
             no_sign_request=no_sign_request,
+            hdf=dict(product_cfg.get("hdf") or {}),
         )
     if search_type == "WFS":
         wfs_kwargs = {}
@@ -394,12 +395,15 @@ def load_catalog(
             layer_id = f"{provider_name}__{product_name}"
             try:
                 if is_plugin:
+                    plugin_cfg = dict(provider_cfg)
+                    # the plugin needs its own product block (URL, subdataset…)
+                    plugin_cfg["_product"] = dict(product_cfg)
                     layer = PythonPluginLayer(
                         layer_id=layer_id,
                         url=api_endpoint,
                         module_path=module_path,
                         product_type=product_cfg.get("productType", product_name),
-                        provider_config=dict(provider_cfg),
+                        provider_config=plugin_cfg,
                     )
                 else:
                     layer = _build_layer(

@@ -646,6 +646,7 @@ class STACLayer(BaseLayer):
                  headers: dict[str, str] | None = None,
                  aws_config: dict | None = None,
                  no_sign_request: bool = False,
+                 hdf: dict | None = None,
                  **kwargs):
         super().__init__(layer_id, url, **kwargs)
         self.search = SimpleNamespace(
@@ -665,6 +666,8 @@ class STACLayer(BaseLayer):
             cloud_cover=cloud_cover,
             cloud_cover_aoi=cloud_cover_aoi,
             image_coverage_threshold=image_coverage_threshold,
+            #: HDF4/HDF5/NetCDF granule reading spec (``hdf:`` in catalog.yml).
+            hdf=hdf or {},
         )
 
     async def fetch_async(self, request, _cache, _session, parallel=True):
@@ -768,25 +771,14 @@ class STACLayer(BaseLayer):
             log.info(f"[{self.layer_id}] crs=None → native CRS: {target_crs}")
 
         def _geobox_for(crs: str) -> GeoBox:
-            crs_obj = pyproj.CRS(crs)
-            # request.bbox is always EPSG:4326 — reproject it when the CRS is metric
-            if crs_obj.is_geographic:
-                bb = bbox_4326
-                lat_c = (bbox_4326[1] + bbox_4326[3]) / 2
-                res = res_m / (111320.0 * math.cos(math.radians(lat_c))) if res_m else res_m
-            else:
-                from pyproj import Transformer
-                t = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
-                x0, y0 = t.transform(bbox_4326[0], bbox_4326[1])
-                x1, y1 = t.transform(bbox_4326[2], bbox_4326[3])
-                bb = (x0, y0, x1, y1)
-                res = res_m  # already metres, metric CRS
-            return GeoBox.from_bbox(bb, crs=crs, resolution=res)
+            return self._geobox(bbox_4326, res_m, crs)
 
-        geobox = _geobox_for(target_crs)
+        # res_m falsy (0/"native") → no GeoBox: odc.stac loads at the native
+        # resolution, and the HDF reader below keeps the granule pixel size.
+        geobox = _geobox_for(target_crs) if res_m else None
 
         effective_bands = bands or request.bands or self.product.bands
-        load_kwargs: dict[str, Any] = dict(geobox=geobox)
+        load_kwargs: dict[str, Any] = dict(geobox=geobox) if geobox is not None else {}
         if effective_bands:
             load_kwargs["bands"] = effective_bands
         elif self.product.band_mapping:
@@ -811,6 +803,18 @@ class STACLayer(BaseLayer):
         # NetCDF/HDF5 assets can't go through odc.stac/rasterio (no COG) — read them
         # directly with xarray, windowed to the AOI. Detected from the asset media type.
         nc_fmt = _nongeoref_format(items, load_kwargs.get("bands"))
+        if self.product.hdf.get("subdataset"):
+            # A granule whose raster window is read through GDAL (HDF4-EOS on
+            # LP DAAC/NSIDC, HDF5 subdatasets on GES DISC): see layers/hdf.py.
+            # The declared `hdf:` spec decides, not the asset media type: CMR-STAC
+            # sometimes advertises a sidecar (.qa/.iso.xml) as the data asset.
+            try:
+                self._hdf_data_asset(items[0], self.product.hdf)
+            except RuntimeError:
+                pass
+            else:
+                return self._load_hdf_raster(items, request, target_crs, bbox_4326,
+                                             res_m, load_kwargs.get("bands"))
         if nc_fmt in ("NetCDF", "HDF", "HDF5"):
             return self._load_netcdf(items, request, target_crs, bbox_4326,
                                      res_m, load_kwargs.get("bands"))
@@ -834,9 +838,13 @@ class STACLayer(BaseLayer):
         signer = self._asset_signer()
         if signer is not None:
             load_kwargs["patch_url"] = signer
+        if self.auth.headers:
+            # Token-gated COGs (PODAAC OPERA…) can't be read in place by GDAL.
+            self._localise_assets(items, load_kwargs.get("bands"))
 
         log.info(f"[{self.layer_id}] odc.stac.load → {len(items)} items, bands={load_kwargs.get('bands', 'all')}, res={res_m}m, crs={request.crs}")
-        with _s3_auth_context(self.auth.aws_config, self.auth.no_sign_request):
+        with _s3_auth_context(self.auth.aws_config, self.auth.no_sign_request), \
+                _gdal_headers(self.auth.headers):
             try:
                 ds = odc.stac.load(items, **load_kwargs)
             except (AssertionError, IndexError, KeyError) as e:
@@ -1036,6 +1044,197 @@ class STACLayer(BaseLayer):
             if "data" in (getattr(a, "roles", None) or []):
                 return a.href
         raise RuntimeError(f"[{self.layer_id}] no NetCDF data asset on item {item.id}")
+
+    # --- HDF4 / HDF5 / NetCDF granules -------------------------------------
+
+    def _geobox(self, bbox_4326, res_m, crs: str):
+        """A GeoBox covering ``bbox_4326`` in ``crs`` at ``res_m`` metres (if given)."""
+        import math
+
+        import pyproj
+        from odc.geo import GeoBox
+
+        crs_obj = pyproj.CRS(crs)
+        # request bboxes are always EPSG:4326 — reproject when the CRS is metric
+        if crs_obj.is_geographic:
+            bb = bbox_4326
+            lat_c = (bbox_4326[1] + bbox_4326[3]) / 2
+            res = res_m / (111320.0 * math.cos(math.radians(lat_c))) if res_m else None
+        else:
+            from pyproj import Transformer
+            t = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
+            x0, y0 = t.transform(bbox_4326[0], bbox_4326[1])
+            x1, y1 = t.transform(bbox_4326[2], bbox_4326[3])
+            bb = (x0, y0, x1, y1)
+            res = res_m or None  # already metres, metric CRS; 0/None → odc default
+        return GeoBox.from_bbox(bb, crs=crs, resolution=res)
+
+    def _hdf_data_asset(self, item, spec: dict):
+        """The item asset holding the granule (``hdf.asset`` or first data asset)."""
+        from urllib.parse import urlsplit
+
+        key = spec.get("asset")
+        if key:
+            if key not in item.assets:
+                raise RuntimeError(
+                    f"[{self.layer_id}] hdf.asset {key!r} absent from item {item.id} "
+                    f"(assets: {list(item.assets)})"
+                )
+            return item.assets[key]
+        for a in item.assets.values():
+            if _is_helper_asset(a):
+                continue
+            ext = Path(urlsplit(a.href).path).suffix.lower()
+            if ext in (".hdf", ".h5", ".hdf5", ".nc", ".nc4", ".cdf"):
+                return a
+        # NASA CMR-STAC sometimes advertises a sidecar (.qa, .iso.xml) as the
+        # granule's "data" asset while the real file name is in the item id
+        # (SMAP L4: ``SMAP_L4_SM_gph_20260930T223000_Vv8013_001.h5_u9loH5HD``).
+        import re
+        match = re.search(r"\.(hdf5?|h5|he5|nc4?|cdf)(?=_|\.|$)", item.id, re.I)
+        if match:
+            for a in item.assets.values():
+                if _is_helper_asset(a):
+                    continue
+                parts = urlsplit(a.href)
+                if parts.scheme not in ("http", "https"):
+                    continue
+                fixed = Path(parts.path).with_suffix("." + match.group(1).lower())
+                a.href = parts._replace(path=str(fixed)).geturl()
+                log.info(f"[{self.layer_id}] granule asset {Path(parts.path).name} → "
+                         f"{fixed.name} (sidecar advertised by CMR)")
+                return a
+        raise RuntimeError(
+            f"[{self.layer_id}] no HDF/NetCDF data asset on item {item.id} "
+            f"(assets: {list(item.assets)})"
+        )
+
+    def _localise_assets(self, items, bands) -> None:
+        """Download auth-gated http(s) assets and point the items at the local copies.
+
+        GDAL's ``/vsicurl/`` does not replay the ``Authorization`` header across the
+        303 redirect these archives issue (NASA PODAAC "*-protected" buckets), so a
+        COG behind a bearer token can only be read after a real download.
+        """
+        from urllib.parse import urlsplit
+
+        for item in items:
+            keys = None
+            if bands:
+                keys = {k for k in (self._resolve_asset_key(b, item.assets) for b in bands) if k}
+                keys = keys | set(bands)  # keep raw asset keys used directly
+            for key, asset in list(item.assets.items()):
+                if keys is not None and key not in keys:
+                    continue
+                if _is_helper_asset(asset):
+                    continue
+                if urlsplit(asset.href).scheme not in ("http", "https"):
+                    continue
+                # file:// → odc.stac keeps it absolute instead of resolving
+                # it against the item's remote self href.
+                asset.href = self._granule_path(asset).as_uri()
+
+    def _granule_path(self, asset) -> Path:
+        """Download (once, into the cache) a granule asset and return its local path."""
+        import shutil
+        from urllib.parse import urlsplit
+
+        cache = Path(self.settings.cache_dir) / "_granules"
+        cache.mkdir(parents=True, exist_ok=True)
+        name = Path(urlsplit(asset.href).path).name or f"{self.layer_id}.bin"
+        dest = cache / name
+        if dest.exists() and dest.stat().st_size > 0:
+            log.debug(f"[{self.layer_id}] granule cache hit {name}")
+            return dest
+        log.info(f"[{self.layer_id}] downloading granule {name}")
+        part = dest.with_name(dest.name + ".part")
+        with self._open_asset_stream(asset) as src, open(part, "wb") as fh:
+            shutil.copyfileobj(src, fh, 1 << 20)
+        part.replace(dest)
+        return dest
+
+    def _load_hdf_raster(self, items, request, target_crs, bbox_4326, res_m, bands):
+        """Read an HDF4/HDF5/NetCDF granule window through GDAL.
+
+        Configured per product with ``hdf:`` (see ``layers/hdf.py``)::
+
+            hdf:
+              subdataset: ET_500m          # substring, or a full GDAL name
+              ullr: [-180, -90, 180, 90]   # only when the granule has no georef
+              srs: EPSG:4326
+              multitem: true               # stack every item on a `time` dimension
+              asset: "2020256103439"       # optional explicit asset key
+        """
+        import numpy as np
+        import xarray as xr
+        from ..layers import hdf as hdfio
+
+        spec = dict(self.product.hdf)
+        if len(items) > 1 and not spec.get("multitem"):
+            log.info(f"[{self.layer_id}] {len(items)} granule items — reading the first "
+                     f"(set `hdf.multitem: true` to stack them as a time series)")
+            items = items[:1]
+            self._report_progress(0, len(items), unit="item")
+
+        # resolution=None → keep the granule's native pixel size (gdalwarp
+        # infers it), which is what a faithful sample should do.
+        if res_m:
+            geobox = self._geobox(bbox_4326, res_m, target_crs)
+            resolution = (geobox.resolution.x, geobox.resolution.y)
+        else:
+            resolution = None
+        bbox_t = hdfio.transform_bounds(bbox_4326, "EPSG:4326", target_crs)
+
+        arrays, times = [], []
+        total = len(items)
+        for idx, item in enumerate(items, 1):
+            asset = self._hdf_data_asset(item, spec)
+            path = self._granule_path(asset)
+            sub = spec.get("subdataset")
+            if sub and str(sub).upper().startswith(("HDF", "NETCDF")):
+                sub = str(sub).replace("{path}", str(path))
+            arr, transform, out_crs, nodata, var = hdfio.read_window(
+                path, bbox_t, target_crs, resolution,
+                subdataset=sub,
+                ullr=spec.get("ullr"),
+                srs=spec.get("srs"),
+                resample=spec.get("resample", "near"),
+                workdir=Path(self.settings.cache_dir),
+            )
+            arrays.append(arr)
+            times.append(item.properties.get("datetime"))
+            log.info(f"[{self.layer_id}] {item.id} → {arr.shape} ({var})")
+            self._report_progress(idx, total, unit="item")
+
+        name = spec.get("name") or var
+        h, w = arrays[0].shape
+        xs = transform.c + transform.a * (np.arange(w) + 0.5)
+        ys = transform.f + transform.e * (np.arange(h) + 0.5)
+        das = [
+            xr.DataArray(a, dims=("y", "x"), coords={"y": ys, "x": xs}, name=name)
+            .rio.write_crs(out_crs)
+            .rio.write_transform(transform)
+            for a in arrays
+        ]
+        if nodata is not None:
+            for da in das:
+                da.rio.write_nodata(nodata, inplace=True)
+
+        if len(das) == 1:
+            ds = das[0].to_dataset(name=name)
+        else:
+            stamp = np.array([t or "" for t in times], dtype="datetime64[s]")
+            ds = xr.concat(das, dim=xr.DataArray(stamp, dims="time", name="time")).to_dataset(name=name)
+
+        if self.product.legend:
+            from ..utils import _normalise_legend
+            legend = _normalise_legend(self.product.legend)
+            ds[name].attrs["legend"] = legend
+            ds.attrs["legend"] = legend
+        ds.attrs["geodatacatalog:layer_id"] = self.layer_id
+        ds.attrs["geodatacatalog:source"] = items[0].id if items else ""
+        log.info(f"[{self.layer_id}] HDF load OK — {dict(ds.sizes)}, var={name}")
+        return ds
 
     def _load_netcdf(self, items, request, target_crs, bbox_4326, res_m, bands):
         """Load a NetCDF/HDF5 STAC asset through xarray (windowed remote read).
@@ -1558,6 +1757,29 @@ def _all_nodata(ds) -> bool:
         if finite.any():
             return False
     return True
+
+
+@contextlib.contextmanager
+def _gdal_headers(headers: dict | None):
+    """Expose per-provider HTTP auth headers to GDAL (``GDAL_HTTP_HEADERS``).
+
+    Protected COGs served over plain HTTPS (e.g. NASA PODAAC's OPERA DSWx-S1
+    ``…-protected/…`` assets) need the bearer token at the GDAL/rasterio level;
+    odc.stac's Python-side ``headers`` never reach it.
+    """
+    if not headers:
+        yield
+        return
+    value = ",".join(f"{k}: {v}" for k, v in headers.items())
+    previous = os.environ.get("GDAL_HTTP_HEADERS")
+    os.environ["GDAL_HTTP_HEADERS"] = value
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("GDAL_HTTP_HEADERS", None)
+        else:
+            os.environ["GDAL_HTTP_HEADERS"] = previous
 
 
 def _s3_auth_context(aws_config: dict | None = None, no_sign_request: bool = False):
