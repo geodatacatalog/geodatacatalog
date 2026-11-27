@@ -631,6 +631,10 @@ class CatalogResults:
                 arrays = []
                 for f in sorted(flist):
                     da = xr.open_dataarray(f, engine="rasterio", mask_and_scale=True)
+                    try:
+                        da = da.load()
+                    finally:
+                        da.close()
                     m = _POLY_RE.match(f.stem)
                     if m:
                         da.attrs["polygon_id"] = int(m.group(2))
@@ -641,9 +645,21 @@ class CatalogResults:
                 ext = f.suffix.lower()
                 if ext in {".tif", ".tiff"}:
                     import rioxarray  # noqa: F401
-                    data[layer_id] = xr.open_dataarray(f, engine="rasterio", mask_and_scale=True)
+                    da = xr.open_dataarray(f, engine="rasterio", mask_and_scale=True)
+                    try:
+                        da = da.load()
+                    finally:
+                        da.close()
+                    data[layer_id] = da
                 elif ext == ".nc":
-                    data[layer_id] = xr.open_dataset(f)
+                    # Eager read + close: a lazily-opened file keeps a GDAL/HDF
+                    # handle alive whose __del__ can fail at shutdown.
+                    ds = xr.open_dataset(f)
+                    try:
+                        ds = ds.load()
+                    finally:
+                        ds.close()
+                    data[layer_id] = ds
                 elif ext in VECTOR_EXTS:
                     data[layer_id] = gpd.read_file(f)
                 elif ext == ".json":

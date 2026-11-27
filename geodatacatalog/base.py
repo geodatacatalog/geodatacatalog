@@ -279,7 +279,14 @@ class BaseLayer(ABC):
         if kind == LayerKind.RASTER:
             # The entry stores the GeoTIFF file name; resolve it against the
             # cache directory so entries survive cwd changes and dir moves.
+            # Read eagerly and close the file: a lazily-opened (rasterio-backed)
+            # DataArray keeps a GDAL dataset alive, whose __del__ raises during
+            # interpreter finalisation ("Error in sys.excepthook").
             data = xr.open_dataarray(Path(cache.directory) / entry["file"])
+            try:
+                data = data.load()
+            finally:
+                data.close()
             # Cached GeoTIFFs don't carry the legend attribute (a RAT is not
             # surfaced by rioxarray), so restore it from the entry or config.
             legend = entry.get("legend") or getattr(
