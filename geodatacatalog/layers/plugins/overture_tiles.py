@@ -119,7 +119,7 @@ def _to_lnglat(coords, bounds, extent: int, transformer):
     return np.column_stack([lng, lat])
 
 
-def fetch(request, product_type, config):
+def fetch(request, product_type, config, layer_id=None):
     """Read Overture ``product_type`` features within ``request.bbox`` from PMTiles."""
     import mapbox_vector_tile
     import mercantile
@@ -127,6 +127,8 @@ def fetch(request, product_type, config):
     from pyproj import Transformer
     from shapely import transform as shp_transform
     from shapely.geometry import box, shape
+    from geodatacatalog import progress as _progress
+    desc = layer_id or f"overture_tiles:{product_type}"
 
     key = _ALIASES.get(product_type, product_type)
     if key not in _PRODUCTS:
@@ -163,8 +165,11 @@ def fetch(request, product_type, config):
 
     transformer = Transformer.from_crs(3857, 4326, always_xy=True)
     records: list[dict] = []
+    done_tiles = 0
     for tile in tiles:
         raw = reader.get(tile.z, tile.x, tile.y)
+        done_tiles += 1
+        _progress.update(desc, done_tiles, len(tiles))
         if not raw:
             continue
         if raw[:2] == b"\x1f\x8b":                 # gzip-compressed tile payload
@@ -190,6 +195,7 @@ def fetch(request, product_type, config):
             break
 
     if not records:
+        _progress.close(desc, 0, len(tiles))
         return gpd.GeoDataFrame({"geometry": []}, geometry="geometry", crs="EPSG:4326")
     gdf = gpd.GeoDataFrame(records[:limit], geometry="geometry", crs="EPSG:4326")
     # A feature spanning several tiles is emitted once per tile, clipped at the
@@ -206,4 +212,5 @@ def fetch(request, product_type, config):
              len(gdf), key, release, request.bbox)
     if request.crs and request.crs != "EPSG:4326" and not gdf.empty:
         gdf = gdf.to_crs(request.crs)
+    _progress.close(desc, len(gdf), len(tiles))
     return gdf

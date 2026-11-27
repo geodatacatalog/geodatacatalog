@@ -198,13 +198,16 @@ class WFSLayer(BaseLayer):
                     maxfeatures=1,
                 )
                 payload = response.read()
-            return _number_matched(payload)
+            matched = _number_matched(payload)
+            if matched is not None:
+                log.info(f"[{self.layer_id}] count peek: {matched:,} features matched in this bbox")
+            return matched
         except Exception as e:  # noqa: BLE001 — a failed count must not kill the fetch
             log.warning(f"[{self.layer_id}] count peek failed ({e}) — paging without numberMatched")
             return None
 
     @retry_on_network_error()
-    def _paginate(self, wfs, bbox_proj, layer_crs, request, matched_hint=None):
+    def _paginate(self, wfs, bbox_proj, layer_crs, request, matched_hint=None, report=True):
         """Fetch every page of one bbox (retried on its own, so one flaky
         grid tile never re-triggers the fetch of all the other tiles).
 
@@ -213,9 +216,13 @@ class WFSLayer(BaseLayer):
         result" when the server did not advertise ``numberMatched`` — many
         servers (e.g. data.geopf.fr) cap every page at 5 000 features no matter
         what ``maxfeatures`` asks for, and a partial page is then *not* the end.
+
+        ``report=False`` silences the per-page progress reporting (used for
+        grid tiles, which report a cumulative counter from ``_fetch_grid``).
         """
         all_gdfs, startindex = [], 0
         matched = matched_hint
+        last_pct, last_bucket = 0.0, -1
         while True:
             gdf_page, page_matched = self._get_page(wfs, bbox_proj, layer_crs, startindex)
             if page_matched is not None:
@@ -224,7 +231,36 @@ class WFSLayer(BaseLayer):
                 break
             all_gdfs.append(gdf_page)
             startindex += len(gdf_page)
-            log.info(f"[{self.layer_id}] WFS pagination: {startindex} features")
+            page_no = len(all_gdfs)
+            if report:
+                # Live bar (TTY) always shows the absolute counter; INFO logs
+                # are milestones only — every 10% when the total is known,
+                # every 100k features otherwise — so parallel layers never
+                # spam one line per page.
+                self._report_progress(startindex, matched)
+                if matched is not None:
+                    pct = 100.0 * startindex / matched
+                    log.debug(
+                        f"[{self.layer_id}] WFS page {page_no}: +{len(gdf_page):,} → "
+                        f"{startindex:,}/{matched:,} ({pct:.0f}%)"
+                    )
+                    if pct - last_pct >= 10.0 or startindex >= matched:
+                        last_pct = pct
+                        log.info(f"[{self.layer_id}] WFS progress: {startindex:,}/{matched:,} features ({pct:.0f}%)")
+                else:
+                    log.debug(
+                        f"[{self.layer_id}] WFS page {page_no}: +{len(gdf_page):,} → "
+                        f"{startindex:,} fetched (total unknown)"
+                    )
+                    bucket = startindex // 100_000
+                    if bucket > last_bucket:
+                        last_bucket = bucket
+                        log.info(f"[{self.layer_id}] WFS progress: {startindex:,} features fetched (total unknown)")
+            if request.on_progress is not None:
+                try:
+                    request.on_progress(self.layer_id, startindex, matched)
+                except Exception:  # a broken progress callback must never break a fetch
+                    pass
             if matched is not None:
                 if startindex >= matched:
                     break
@@ -283,7 +319,10 @@ class WFSLayer(BaseLayer):
                     f"depth {self.grid_max_depth} — fetching it whole (paged)"
                 )
             try:
-                return self._paginate(wfs, bbox_proj, layer_crs, request, matched_hint=matched)
+                return self._paginate(
+                    wfs, bbox_proj, layer_crs, request, matched_hint=matched,
+                    report=depth == 0,  # grid tiles report a cumulative counter instead
+                )
             except OwsServiceException as e:
                 # The server refused this tile even after the retries inside
                 # _paginate (HTTP 200 + ExceptionReport). If we can still go
@@ -307,11 +346,16 @@ class WFSLayer(BaseLayer):
             (x0, ym, xm, y1), (xm, ym, x1, y1),
         ]
         workers = self.grid_workers or max(1, min(8, 2 * _max_workers_setting()))
+        done = [0]  # cumulative feature count across tiles, for the progress bar
+
+        def _tile(b):
+            gdf = self._fetch_grid(wfs, b, layer_crs, request, depth + 1)
+            done[0] += len(gdf)
+            self._report_progress(done[0], matched)
+            return gdf
+
         with ThreadPoolExecutor(max_workers=workers) as ex:
-            parts = list(ex.map(
-                lambda b: self._fetch_grid(wfs, b, layer_crs, request, depth + 1),
-                sub_boxes,
-            ))
+            parts = list(ex.map(_tile, sub_boxes))
         gdf = pd.concat(parts, ignore_index=True)
         return self._dedupe(gdf)
 
@@ -328,6 +372,11 @@ class WFSLayer(BaseLayer):
             )
         layer_crs = wfs.contents[self.product.typename].crsOptions[0].getcode()
 
+        log.info(
+            f"[{self.layer_id}] WFS GetFeature '{self.product.typename}' "
+            f"bbox={tuple(round(float(v), 1) for v in request.bbox)} → srs={layer_crs}, "
+            f"page_size={self.product.page_size:,}, auto_grid={self.auto_grid}"
+        )
         assert request.bbox is not None
         if layer_crs.upper() not in ("EPSG:4326", "CRS:84"):
             t = Transformer.from_crs("EPSG:4326", layer_crs, always_xy=True)
@@ -360,6 +409,7 @@ class WFSLayer(BaseLayer):
             )
             gdf = gdf.iloc[: request.max_features].reset_index(drop=True)
         log.info(f"[{self.layer_id}] WFS: {len(gdf)} features")
+        self._close_progress(len(gdf))
         if truncated:
             gdf.attrs["truncated"] = True
         return gdf

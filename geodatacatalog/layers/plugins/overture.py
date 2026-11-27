@@ -119,9 +119,11 @@ def _latest_release() -> str:
     return version
 
 
-def fetch(request, product_type, config):
+def fetch(request, product_type, config, layer_id=None):
     """Read Overture features of ``product_type`` within ``request.bbox``."""
     from shapely import wkb
+    from geodatacatalog import progress as _progress
+    desc = layer_id or f"overture:{product_type}"
 
     key = _ALIASES.get(product_type, product_type)
     if key not in _PRODUCTS:
@@ -140,9 +142,14 @@ def fetch(request, product_type, config):
     minx, miny, maxx, maxy = request.bbox
 
     # 'transportation'/'buildings' span hundreds of S3 parquet files → the bbox scan
-    # is slow and can hit transient S3 drops. Show DuckDB's progress bar in a terminal
-    # (so it does not look frozen) and let httpfs retry failed connections.
-    progress = "true" if sys.stdout.isatty() else "false"
+    # is slow and can hit transient S3 drops. DuckDB's own progress bar is the best
+    # display when it cannot collide with our per-layer bars, i.e. when our bars are
+    # off (non-TTY) or this is the only layer of the fetch. With several layers in
+    # parallel, DuckDB's anonymous bar would overwrite our named bars → we silence
+    # it and show our named spinner bar instead.
+    use_duck_bar = (sys.stdout.isatty()
+                    and (not _progress.enabled() or _progress.expected_count() <= 1))
+    progress = "true" if use_duck_bar else "false"
     # A cursor over the shared warm connection (thread-safe for concurrent layer
     # fetches; shares the metadata caches set up in _connection()).
     cur = _connection().cursor()
@@ -161,10 +168,14 @@ def fetch(request, product_type, config):
            f"LIMIT {limit}")
     log.info("[overture] querying %s (release %s) over S3 — large themes (transportation, "
              "buildings) can take a while on a cold cache…", key, release)
+    if not use_duck_bar:
+        _progress.update(desc, 0, None)  # named bar (spinner) while the S3 query runs
     try:
         df = cur.execute(sql).df()
     finally:
         cur.close()
+    if not use_duck_bar:
+        _progress.update(desc, len(df), len(df))
 
     geoms = [wkb.loads(bytes(g)) for g in df.pop("geometry")]
     gdf = gpd.GeoDataFrame(df, geometry=geoms, crs="EPSG:4326")
@@ -177,4 +188,5 @@ def fetch(request, product_type, config):
     log.info(f"[overture] {len(gdf)} {key} feature(s) from release {release} in {request.bbox}")
     if request.crs and request.crs != "EPSG:4326" and not gdf.empty:
         gdf = gdf.to_crs(request.crs)
+    _progress.close(desc, len(gdf))
     return gdf

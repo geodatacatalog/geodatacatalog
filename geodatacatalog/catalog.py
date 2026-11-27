@@ -11,6 +11,7 @@ import diskcache
 import pandas as pd
 import xarray as xr
 
+from . import progress as _progress
 from .base import BaseLayer, LayerKind
 from .request import GeoRequest
 from .results import CatalogResults, _clip_to_aoi, _make_sub_request
@@ -449,6 +450,7 @@ class GeoDataCatalog:
             for lid in layer_ids:
                 if lid not in self.layers:
                     log.warning(f"Layer '{lid}' not found in the catalog. Available: {list(self.layers.keys())}")
+            _progress.expect(layer_ids)
             tasks = {
                 lid: self.layers[lid].fetch_async(request, cache, session, parallel=parallel)
                 for lid in layer_ids
@@ -486,9 +488,11 @@ class GeoDataCatalog:
                     count = f"raster {' × '.join(str(s) for s in d.shape[-2:])}"
                 layer_type = type(self.layers[layer_id]).__name__.replace("Layer", "")
                 log.info(f"[{layer_id}] OK ({status}) [{layer_type}] — {count}")
+                self.layers[layer_id]._close_progress()
                 data = result.data
                 if request.aoi_gdf is not None:
                     data = _clip_to_aoi(data, request.aoi_gdf)
                 output[layer_id] = data
 
+        _progress.close_all()
         return output

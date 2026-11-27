@@ -225,21 +225,24 @@ class XYZLayer(BaseLayer):
             return ix, iy, np.array(img).transpose(2, 0, 1), None
 
         fetched: dict[tuple[int, int], np.ndarray] = {}
+        done = 0
         with ThreadPoolExecutor(max_workers=8) as ex:
             futures = {ex.submit(_get_tile, t): t for t in tiles}
             for fut in as_completed(futures):
                 ix, iy, arr, err = fut.result()
+                done += 1
+                self._report_progress(done, len(tiles))
                 if arr is None:
                     errors.append(err)
                     continue
                 fetched[(ix, iy)] = arr
-                if len(fetched) % max(1, len(tiles) // 5) == 0 or len(fetched) == len(tiles):
-                    log.info(f"[{self.layer_id}] XYZ {len(fetched)}/{len(tiles)} tiles")
+                log.debug(f"[{self.layer_id}] XYZ {done}/{len(tiles)} tiles")
 
         if not fetched:
             raise RuntimeError(
                 f"[{self.layer_id}] all {len(tiles)} tiles failed "
                 f"(e.g. {errors[0] if errors else '?'}) — wrong template or zoom?")
+        self._close_progress(len(fetched), len(tiles))
         if errors:
             log.warning(f"[{self.layer_id}] {len(errors)}/{len(tiles)} tiles "
                         f"missing (left transparent), e.g. {errors[0]}")

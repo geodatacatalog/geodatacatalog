@@ -198,6 +198,22 @@ class BaseLayer(ABC):
         self.settings: Settings = settings if settings is not None else default_settings()
 
 
+    def _report_progress(self, fetched: int, total: int | None = None,
+                         unit: str | None = None) -> None:
+        """Update this layer's live progress bar (one per layer, refreshed in
+        place on a TTY; no-op otherwise). Every provider calls this from its
+        download loops — WFS pages, REST pages, XYZ/WMTS tiles, STAC assets… —
+        so parallel fetches show one growing counter per layer. ``total`` may
+        be ``None`` when the server does not advertise it (the bar then shows
+        only the absolute count + rate); ``unit`` labels the counter."""
+        from . import progress as _progress
+        _progress.update(self.layer_id, fetched, total, unit=unit)
+
+    def _close_progress(self, fetched: int | None = None, total: int | None = None,
+                        unit: str | None = None) -> None:
+        """Mark this layer's progress bar as finished."""
+        from . import progress as _progress
+        _progress.close(self.layer_id, fetched, total, unit=unit)
 
     @property
     @abstractmethod
@@ -234,11 +250,18 @@ class BaseLayer(ABC):
         kind_label = type(self).__name__.replace("Layer", "")
         log.info(f"[{self.layer_id}] \U0001f310 requesting {domain} ({kind_label}) …")
         t0 = time.monotonic()
-        if parallel:
-            loop = asyncio.get_event_loop()
-            data = await loop.run_in_executor(None, self._fetch_sync, request)
-        else:
-            data = self._fetch_sync(request)
+        # Create this layer's bar before the (blocking) request, so a provider
+        # that does not report per-chunk counts still shows a live spinner
+        # instead of nothing while it works (WCS, single-granule plugins…).
+        self._report_progress(0, unit="item")
+        try:
+            if parallel:
+                loop = asyncio.get_event_loop()
+                data = await loop.run_in_executor(None, self._fetch_sync, request)
+            else:
+                data = self._fetch_sync(request)
+        finally:
+            self._close_progress()
         log.info(f"[{self.layer_id}] ✓ {domain} responded in {time.monotonic() - t0:.1f}s")
 
         # A static legend declared in catalog.yml applies to every provider that

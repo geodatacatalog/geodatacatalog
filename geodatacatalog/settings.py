@@ -125,6 +125,13 @@ class Settings:
         retry_attempts: Network retries on timeout/connection errors and
             HTTP 429/5xx, with exponential backoff.
         retry_delay: Delay before the first retry, in seconds.
+        log_level: Default logging verbosity when the library is imported in a
+            plain Python script (``DEBUG``/``INFO``/``WARNING``/…). The CLI
+            overrides it with ``-v``; the ``GEODATACATALOG_LOG_LEVEL``
+            environment variable wins over this setting.
+        progress: Live per-layer progress bars: ``auto`` (drawn only when
+            stderr is a TTY), ``always`` or ``never``. The
+            ``GEODATACATALOG_PROGRESS`` env var wins over this setting.
     """
 
     catalog: str = _DEFAULTS["catalog"]
@@ -138,6 +145,8 @@ class Settings:
     max_pixels: int = _DEFAULTS["max_pixels"]
     retry_attempts: int = _DEFAULTS["retry_attempts"]
     retry_delay: float = _DEFAULTS["retry_delay"]
+    log_level: str = _DEFAULTS["log_level"]
+    progress: str = _DEFAULTS["progress"]
 
     @classmethod
     def from_dict(cls, data: dict) -> Settings:

@@ -102,4 +102,10 @@ class PythonPluginLayer(BaseLayer):
 
     def _fetch_sync(self, request: GeoRequest):
         mod = self._load_module()
+        # Pass the catalog layer_id when the plugin accepts it, so it can
+        # report its progress under the same name as the other layers.
+        import inspect
+        if "layer_id" in inspect.signature(mod.fetch).parameters:
+            return mod.fetch(request, self.product_type, self.provider_config,
+                             layer_id=self.layer_id)
         return mod.fetch(request, self.product_type, self.provider_config)

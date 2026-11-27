@@ -159,6 +159,7 @@ class RESTLayer(BaseLayer):
                         f"endpoint/params (silent empty response) or the AOI")
         else:
             log.info(f"[{self.layer_id}] REST: {len(gdf)} features")
+        self._close_progress(len(gdf))
         return gdf
 
     def _collect(self, requests, base_params: dict) -> list:
@@ -201,7 +202,8 @@ class RESTLayer(BaseLayer):
             payload = _get({offset_param: offset, limit_param: page_size})
             page = _records(payload)
             all_records.extend(page)
-            log.info(f"[{self.layer_id}] REST pagination: {len(all_records)} records")
+            self._report_progress(min(len(all_records), max_records), max_records)
+            log.debug(f"[{self.layer_id}] REST page at offset {offset}: {len(all_records)} records")
             if isinstance(payload, dict) and end_field and payload.get(end_field):
                 break
             if len(page) < page_size:

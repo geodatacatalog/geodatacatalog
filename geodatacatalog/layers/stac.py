@@ -724,7 +724,23 @@ class STACLayer(BaseLayer):
 
         Band precedence: explicit ``bands`` arg → ``request.bands`` (set by the
         caller) → ``product.bands`` → band_mapping → RGB-if-available.
+
+        One progress bar per layer: ``total`` is the number of items, and the
+        HDF/GDAL reader ticks it granule by granule. Other readers (odc.stac,
+        NetCDF, Zarr) report a single start→end step.
         """
+        self._report_progress(0, len(items), unit="item")
+        try:
+            return self._load_items(items, request, bands)
+        finally:
+            self._close_progress()  # draws the last reported count
+
+    def _load_items(
+        self,
+        items: list,
+        request: GeoRequest,
+        bands: list[str] | None = None,
+    ):
         import math
         import odc.stac
         from odc.geo import GeoBox
@@ -900,6 +916,7 @@ class STACLayer(BaseLayer):
                     ds.attrs.setdefault("legend", legend)
                     log.info(f"[{self.layer_id}] legend from STAC classification "
                              f"({len(legend)} classes)")
+        self._report_progress(len(items), len(items), unit="item")
         return ds
 
     def download(self, items, request: GeoRequest, dest, bands: list[str] | None = None) -> list[Path]:
@@ -926,6 +943,7 @@ class STACLayer(BaseLayer):
             effective_bands = [effective_bands]
 
         paths = []
+        done = 0
         for item in items:
             assets = item.assets
             if effective_bands:
@@ -942,10 +960,13 @@ class STACLayer(BaseLayer):
                 asset = assets[key]
                 suffix = Path(urlsplit(asset.href).path).suffix
                 out = dest / f"{item.id}_{key}{suffix}"
-                log.info(f"[{self.layer_id}] downloading {asset.href} → {out}")
+                log.debug(f"[{self.layer_id}] downloading {asset.href} → {out}")
                 with self._open_asset_stream(asset) as src, open(out, "wb") as dst:
                     shutil.copyfileobj(src, dst)
                 paths.append(out)
+                done += 1
+                self._report_progress(done)  # total unknown upfront: absolute counter + rate
+        self._close_progress(len(paths))
         log.info(f"[{self.layer_id}] downloaded {len(paths)} file(s) → {dest}")
         return paths
 
@@ -1106,6 +1127,7 @@ class STACLayer(BaseLayer):
             ds = ds.rio.reproject(target_crs)
 
         log.info(f"[{self.layer_id}] NetCDF load OK — {dict(ds.sizes)}, vars={list(ds.data_vars)}")
+        self._report_progress(1, 1, unit="item")  # one global file, windowed read
         return ds
 
     def _zarr_store(self, asset, storage_options: dict):
@@ -1245,6 +1267,7 @@ class STACLayer(BaseLayer):
             ds = ds.rio.reproject(target_crs)
 
         log.info(f"[{self.layer_id}] Zarr load OK — {dict(ds.sizes)}, vars={list(ds.data_vars)}")
+        self._report_progress(1, 1, unit="item")  # one Zarr cube, windowed read
         return ds
 
     def _asset_signer(self):

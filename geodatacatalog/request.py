@@ -57,6 +57,12 @@ class GeoRequest:
         polygon_id: Identifier of the source polygon; set automatically in
             multi-polygon mode.
         zoom: Forced XYZ zoom level (replaces the automatic computation).
+        on_progress: Optional callable ``(layer_id, fetched, total)`` invoked
+            after every download chunk (e.g. each WFS page) with the number of
+            items fetched so far and the advertised total (``None`` when the
+            server does not report one). Handy to drive a tqdm bar. Exceptions
+            raised by the callback are swallowed so a broken progress bar can
+            never break a fetch. Not part of the cache key.
     """
     bbox: tuple[float, float, float, float] | None = None
     aoi_gdf: gpd.GeoDataFrame | None = None
@@ -69,6 +75,7 @@ class GeoRequest:
     cloud_cover: int | None = None
     polygon_id: Any = None
     zoom: int | None = None
+    on_progress: Any = None
 
     def __post_init__(self):
         if self.bbox is None and self.aoi_gdf is not None:

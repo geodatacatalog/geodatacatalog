@@ -241,8 +241,8 @@ class WMTSLayer(BaseLayer):
                 ix, iy, arr = fut.result()
                 canvas[:, iy * TILE:(iy + 1) * TILE, ix * TILE:(ix + 1) * TILE] = arr
                 done += 1
-                if done % max(1, len(tiles) // 5) == 0 or done == len(tiles):
-                    log.info(f"[{self.layer_id}] WMTS {done}/{len(tiles)} tiles")
+                self._report_progress(done, len(tiles))
+                log.debug(f"[{self.layer_id}] WMTS {done}/{len(tiles)} tiles")
 
         height, width = ny * TILE, nx * TILE
         x_coords = np.linspace(mx_tl, mx_br, width, endpoint=False) + (mx_br - mx_tl) / (2 * width)

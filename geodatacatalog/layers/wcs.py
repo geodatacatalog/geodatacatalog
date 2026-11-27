@@ -87,8 +87,11 @@ class WCSLayer(BaseLayer):
             f"&SCALESIZE={self.product.lon_axis}({self.product.scale_size}),{self.product.lat_axis}({self.product.scale_size})"
         )
 
+        self._report_progress(0, 2, unit="step")
         r = req_lib.get(qs, timeout=120)
         r.raise_for_status()
+        self._report_progress(1, 2, unit="step")
         da = rioxarray.open_rasterio(BytesIO(r.content))
         log.info(f"[{self.layer_id}] WCS shape={da.shape}")
+        self._report_progress(2, 2, unit="step")
         return da

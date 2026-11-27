@@ -564,7 +564,13 @@ def main(argv: list[str] | None = None) -> int:
     verbose_cmds = {"check", "fetch", "preview"}
     level = (logging.DEBUG if args.debug else
              logging.INFO if args.verbose or args.command in verbose_cmds else logging.WARNING)
-    logging.basicConfig(level=level, format="%(message)s")
+    # Bar-aware handler: live progress bars (TTY) erase/repaint around each log
+    # line instead of being corrupted by interleaved log output.
+    from ..progress import make_handler
+    root = logging.getLogger()
+    root.handlers.clear()
+    root.addHandler(make_handler(level=level, fmt="%(message)s"))
+    root.setLevel(level)
     if args.debug:
         _enable_http_debug()
     try:
