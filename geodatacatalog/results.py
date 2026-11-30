@@ -57,7 +57,14 @@ class CatalogResults:
     def __init__(self, data, catalog, request):
         self._catalog = catalog
         self._request = request
-        self.errors: dict[str, str] = {}  # {layer_id: message} for fetches that raised (set by catalog.fetch)
+        #: {layer_id: LayerError} for fetches that raised, or
+        #: {polygon_id: {layer_id: LayerError}} in multi-polygon mode (set by catalog.fetch_async).
+        self.errors: dict = {}
+        #: {layer_id: LayerStatus} for every layer (same shape as ``errors`` in
+        #: multi-polygon mode) — OK / EMPTY / NETWORK / TIMEOUT / … (set by catalog.fetch_async).
+        self.statuses: dict = {}
+        #: Short id of the fetch that produced these results (log correlation).
+        self.request_id: str | None = None
         if isinstance(data, list) and (not data or isinstance(data[0], CatalogResults)):
             self._poly_list = data  # multi-polygon mode: list[CatalogResults]
             self._data = {}
@@ -861,18 +868,19 @@ class CatalogResults:
             i = min(int(math.log(max(n, 1), 1024)), len(units) - 1)
             return f"{n / 1024**i:.1f} {units[i]}"
 
+        rid = f", req={self.request_id}" if self.request_id else ""
         if self._poly_list is not None:
             pids = ", ".join(str(p) for p in self.polygon_ids)
             layers = list(self._poly_list[0]._data.keys()) if self._poly_list else []
             n_layers = len(layers)
             layers_str = ", ".join(layers) if layers else "—"
             return (
-                f"CatalogResults ({len(self._poly_list)} polygons, {n_layers} layers):\n"
+                f"CatalogResults ({len(self._poly_list)} polygons, {n_layers} layers{rid}):\n"
                 f"  layers   : {layers_str}\n"
                 f"  polygons : [{pids}]"
             )
 
-        lines = [f"CatalogResults ({len(self._data)} layers):"]
+        lines = [f"CatalogResults ({len(self._data)} layers{rid}):"]
         for lid, d in self._data.items():
             if d is None:
                 s = "None"
@@ -934,6 +942,10 @@ class CatalogResults:
             else:
                 s = type(d).__name__
             lines.append(f"  {lid}: {s}")
+        if self.errors:
+            lines.append("  errors:")
+            for lid, err in self.errors.items():
+                lines.append(f"    {lid}: {err}")
         return "\n".join(lines)
 
 

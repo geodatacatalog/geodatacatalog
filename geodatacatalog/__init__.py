@@ -17,7 +17,7 @@ import logging
 import os
 
 from .aoi import geocode_aoi
-from .base import BaseLayer, LayerKind, LayerResult
+from .base import BaseLayer, LayerConfigError, LayerError, LayerKind, LayerResult, LayerStatus
 from .catalog import GeoDataCatalog, LayerSelection
 from .config import load_catalog
 from .request import GeoRequest
@@ -61,9 +61,12 @@ __all__ = [
     "CatalogResults",
     "GeoDataCatalog",
     "GeoRequest",
+    "LayerConfigError",
+    "LayerError",
     "LayerKind",
     "LayerResult",
     "LayerSelection",
+    "LayerStatus",
     "Settings",
     "__version__",
     "geocode_aoi",

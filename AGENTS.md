@@ -91,7 +91,11 @@ filter; validate (1 feature, `is_valid`, metric area, `total_bounds`).
   (`da.attrs["legend"]`).
 - Cache: key = layer-config hash + relevant request fields; `no_cache=True` / `--no-cache` for one
   call, `catalog.clear_cache()` to wipe. Failed AOI clips log a warning and return UNCLIPPED data.
-- Errors: `results.errors` = `{layer_id: msg}` (multi-polygon: `{polygon_id: {layer_id: msg}}`).
+- Errors: `results.errors` = `{layer_id: LayerError}` (multi-polygon: `{polygon_id: {layer_id: LayerError}}`).
+  `LayerError.status` (`LayerStatus`: `OK`/`EMPTY`/`NETWORK`/`TIMEOUT`/`PARSE`/`CONFIG`/`INVALID`)
+  distinguishes "no data" from "source down"/"bad config"; `results.statuses` has the status of
+  every layer, `results.request_id` correlates the log lines. Async code: `await catalog.fetch_async(...)`
+  (same result); sync `fetch()` delegates to it via `geodatacatalog.asyncutil.run_sync` (Jupyter-safe).
 - Adding a source missing from the registry: edit `geodatacatalog/explorer/sources.yml` →
   `geodatacatalog check --id <id> --fetch` → `geodatacatalog md` (SOURCES.md is generated, never
   hand-edit it) → `geodatacatalog add <id> <layer> -o ~/.geodatacatalog/catalog.yml`.

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import os
 import sys
 import logging
@@ -684,8 +685,9 @@ class STACLayer(BaseLayer):
         domain = urlparse(self.url).netloc or self.url
         log.info(f"[{self.layer_id}] \U0001f310 requesting {domain} (STAC search) …")
         t0 = time.monotonic()
-        loop = asyncio.get_event_loop()
-        items = await loop.run_in_executor(None, self._stac_search, request)
+        loop = asyncio.get_running_loop()
+        ctx = contextvars.copy_context()   # keep request_id in the thread's logs
+        items = await loop.run_in_executor(None, ctx.run, self._stac_search, request)
         log.info(f"[{self.layer_id}] ✓ {domain} responded in {time.monotonic() - t0:.1f}s")
 
         if not items:
@@ -697,7 +699,7 @@ class STACLayer(BaseLayer):
 
         if self.product.cloud_cover_aoi is not None or self.product.image_coverage_threshold > 0:
             items = await loop.run_in_executor(
-                None, self._validate_items, items, request
+                None, contextvars.copy_context().run, self._validate_items, items, request
             )
             if not items:
                 log.warning(f"[{self.layer_id}] No item left after cloud/coverage filtering")
@@ -715,7 +717,8 @@ class STACLayer(BaseLayer):
             asset_key, fmt = vector
             log.info(f"[{self.layer_id}] STAC vector asset '{asset_key}' ({fmt}) → GeoDataFrame")
             gdf = await loop.run_in_executor(
-                None, self._read_vector_items, items, request, asset_key, fmt
+                None, contextvars.copy_context().run, self._read_vector_items,
+                items, request, asset_key, fmt
             )
             return LayerResult(self.layer_id, LayerKind.VECTOR, gdf, request.crs,
                                request.bbox, self.url)

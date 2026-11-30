@@ -1,13 +1,17 @@
-"""Core types: LayerKind, LayerResult and the abstract BaseLayer."""
+"""Core types: LayerKind, LayerStatus, LayerResult and the abstract BaseLayer."""
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
+import os
+import tempfile
 import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 import diskcache
@@ -17,8 +21,12 @@ import xarray as xr
 
 from .request import GeoRequest
 from .settings import Settings, default_settings
-from .utils import (_attach_legend, _export_dataarray_to_raster,
-                    _export_dataset_to_raster, _gdf_to_geojson_features)
+from .utils import (
+    _attach_legend,
+    _export_dataarray_to_raster,
+    _export_dataset_to_raster,
+    _gdf_to_geojson_features,
+)
 
 log = logging.getLogger(__name__)
 
@@ -97,6 +105,7 @@ def retry_on_network_error(retries: int | None = None, delay: float | None = Non
     exception types to retry (e.g. pystac_client APIError).
     """
     import functools
+
     import requests
 
     def decorator(func):
@@ -146,6 +155,89 @@ class LayerKind(str, Enum):
     STAC_ITEMS = "stac_items"  # → list[pystac.Item]
 
 
+class LayerStatus(str, Enum):
+    """Outcome of one layer fetch — lets the caller tell apart a source that
+    genuinely has no data from one that is down, misconfigured or timed out."""
+    OK = "ok"               # data fetched (or cache hit)
+    OK_WARNING = "ok_warning"  # data fetched, with a non-fatal warning
+    EMPTY = "empty"         # source reachable, but no data in the AOI/window
+    NETWORK = "network"     # connection error, HTTP 429/5xx, OGC ExceptionReport
+    TIMEOUT = "timeout"     # the provider exceeded the deadline
+    PARSE = "parse"         # the response could not be parsed
+    CONFIG = "config"       # bad layer configuration or request (LayerConfigError)
+    INVALID = "invalid"     # any other failure (unexpected/invalid response)
+
+
+class LayerConfigError(Exception):
+    """A layer is misconfigured (bad typename/collection, missing parameter,
+    invalid request). Classified as ``LayerStatus.CONFIG`` in results.errors."""
+
+
+@dataclass
+class LayerError:
+    """Typed failure of one layer (one polygon) of a fetch.
+
+    ``results.errors`` maps ``layer_id → LayerError`` (single polygon) or
+    ``polygon_id → {layer_id → LayerError}`` (multi-polygon).
+    """
+    status: LayerStatus
+    message: str
+    layer_id: str | None = None
+    polygon_id: Any = None
+    request_id: str | None = None
+    exception: str | None = None   # exception class name, when one was raised
+
+    def __str__(self) -> str:
+        loc = f" polygon={self.polygon_id}" if self.polygon_id is not None else ""
+        rid = f" req={self.request_id}" if self.request_id else ""
+        return f"[{self.status.value}]{loc}{rid} {self.message}"
+
+
+def classify_exception(exc: BaseException) -> LayerStatus:
+    """Map an exception raised during a layer fetch to a :class:`LayerStatus`."""
+    import asyncio
+    import json as _json
+    import xml.etree.ElementTree as _et
+
+    if isinstance(exc, LayerConfigError):
+        return LayerStatus.CONFIG
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return LayerStatus.TIMEOUT
+    try:
+        import requests as _requests
+        if isinstance(exc, _requests.exceptions.Timeout):
+            return LayerStatus.TIMEOUT
+        if isinstance(exc, _requests.exceptions.ConnectionError):
+            return LayerStatus.NETWORK
+        if isinstance(exc, _requests.exceptions.HTTPError):
+            code = getattr(getattr(exc, "response", None), "status_code", None)
+            return LayerStatus.NETWORK if (code in _RETRYABLE_STATUS or (code or 0) >= 500) else LayerStatus.INVALID
+    except ImportError:
+        pass
+    try:
+        import aiohttp as _aiohttp
+        if isinstance(exc, _aiohttp.ServerTimeoutError):
+            return LayerStatus.TIMEOUT
+        if isinstance(exc, _aiohttp.ClientConnectionError):
+            return LayerStatus.NETWORK
+        if isinstance(exc, _aiohttp.ClientResponseError):
+            return LayerStatus.NETWORK if (exc.status in _RETRYABLE_STATUS or exc.status >= 500) else LayerStatus.INVALID
+    except ImportError:
+        pass
+    if isinstance(exc, OwsServiceException):
+        # HTTP 200 + OGC ExceptionReport: server overload or too-heavy query.
+        return LayerStatus.NETWORK
+    if isinstance(exc, (_json.JSONDecodeError, _et.ParseError, KeyError, UnicodeDecodeError)):
+        return LayerStatus.PARSE
+    try:
+        import shapely.errors as _shapely_errors
+        if isinstance(exc, _shapely_errors.ShapelyError):
+            return LayerStatus.PARSE
+    except ImportError:
+        pass
+    return LayerStatus.INVALID
+
+
 #: Cache fields for raster layers — resolution and zoom change the output pixels.
 RASTER_CACHE_FIELDS = frozenset({"bbox", "crs", "resolution", "zoom"})
 
@@ -161,6 +253,8 @@ class LayerResult:
     cached: bool = False
     cloud_coverage: float | None = None   # % nuages dans l'AOI (STAC SCL)
     image_coverage: float | None = None   # % de l'AOI couvert par l'image
+    status: LayerStatus = LayerStatus.OK
+    warnings: list[str] = field(default_factory=list)
 
     def to_file(self, path: str | Path):
         path = Path(path)
@@ -187,6 +281,11 @@ class BaseLayer(ABC):
     #: enter the cache key, so e.g. a WFS layer is not re-cached when the
     #: request ``datetime`` changes. ``None`` means "all fields" (used by
     #: layers whose behaviour is only known at runtime, e.g. plugins/STAC).
+    #: Include ``"aoi"`` when the layer sends the AOI *geometry* to the server
+    #: (spatial filter, item selection): its result then differs between two
+    #: masks sharing the same bbox, so the cache key must separate them.
+    #: Layers that only send a bbox are clipped after the cache write and must
+    #: NOT include it, so masks over the same bbox share one entry.
     cache_fields: frozenset[str] | None = frozenset({"bbox", "crs", "max_features"})
 
     def __init__(self, layer_id: str, url: str, settings: Settings | None = None, **kwargs):
@@ -303,13 +402,24 @@ class BaseLayer(ABC):
         self._report_progress(0, unit="item")
         try:
             if parallel:
-                loop = asyncio.get_event_loop()
-                data = await loop.run_in_executor(None, self._fetch_sync, request)
+                loop = asyncio.get_running_loop()
+                # Copy the context: run_in_executor does not, and the provider
+                # logs from that thread must still carry the fetch's request_id
+                # (ContextVar set by GeoDataCatalog.fetch_async).
+                ctx = contextvars.copy_context()
+                data = await loop.run_in_executor(None, ctx.run, self._fetch_sync, request)
             else:
                 data = self._fetch_sync(request)
         finally:
             self._close_progress()
         log.info(f"[{self.layer_id}] ✓ {domain} responded in {time.monotonic() - t0:.1f}s")
+
+        if self.kind == LayerKind.RASTER and getattr(request, "resolution_auto", False):
+            log.warning(
+                f"[{self.layer_id}] raster fetched at the automatic resolution "
+                f"{request.resolution:.2f} m/px derived from the bbox — pass an "
+                f"explicit resolution= for reproducible scientific output"
+            )
 
         # A static legend declared in catalog.yml applies to every provider that
         # did not attach its own (WCS, single-granule plugins, HDF…). The legend
@@ -323,8 +433,9 @@ class BaseLayer(ABC):
                 log.info(f"[{self.layer_id}] empty result — not cached")
             else:
                 self._cache_save(data, key, cache)
+        status = LayerStatus.EMPTY if _is_empty_result(data) else LayerStatus.OK
         return LayerResult(self.layer_id, self._infer_kind(data), data,
-                           request.crs, request.bbox, self.url)
+                           request.crs, request.bbox, self.url, status=status)
 
     def _infer_kind(self, data) -> LayerKind:
         """Kind of the fetched data — static by default, overridable for
@@ -382,10 +493,23 @@ class BaseLayer(ABC):
 
         if kind == LayerKind.RASTER:
             cache_path = Path(cache.directory) / f"{key}.tif"
-            if isinstance(data, xr.Dataset):
-                _export_dataset_to_raster(data, cache_path)
-            else:
-                data.rio.to_raster(cache_path, driver="GTiff")
+            # Write to a temporary .tif then rename atomically: two parallel
+            # fetches of the same key (multi-polygon mode) must never leave a
+            # half-written GeoTIFF, and readers must never see one. The tmp
+            # name keeps the .tif suffix so rasterio infers the GTiff driver.
+            fd, tmp_name = tempfile.mkstemp(
+                dir=cache.directory, prefix=f"{key}.", suffix=".tmp.tif")
+            os.close(fd)
+            tmp_path = Path(tmp_name)
+            try:
+                if isinstance(data, xr.Dataset):
+                    _export_dataset_to_raster(data, tmp_path)
+                else:
+                    data.rio.to_raster(tmp_path, driver="GTiff")
+                os.replace(tmp_path, cache_path)
+            except BaseException:
+                tmp_path.unlink(missing_ok=True)
+                raise
             entry = {"kind": kind.value, "file": cache_path.name}
             if data.attrs.get("legend"):
                 # Keep runtime-derived legends (CF flags, STAC classes) across

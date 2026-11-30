@@ -3,29 +3,53 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+import logging
+from dataclasses import dataclass, field
 from datetime import date
-from pathlib import Path
 from typing import Any, Literal
 
 import geopandas as gpd
 from shapely.geometry import box
 
+log = logging.getLogger(__name__)
+
 _DEFAULT_CRS = "EPSG:3857"
+
+#: Pseudo request field carrying the AOI geometry hash. A layer whose output
+#: depends on the AOI geometry (server-side spatial filter, item selection, …)
+#: declares it in ``cache_fields``; a layer that only queries a bbox (WFS, WMS,
+#: WCS, XYZ, WMTS, REST) does not, so two different masks over the same bbox
+#: share one cache entry.
+AOI_FIELD = "aoi"
+
+#: Bump when the *semantics* of :meth:`GeoRequest.cache_key` change, so old
+#: entries are cleanly invalidated instead of colliding with new ones.
+_CACHE_KEY_VERSION = 2
+
 
 def _resolution_from_bbox(bbox: tuple, crs: str = "EPSG:4326") -> float:
     """Natural resolution derived from the bbox via XYZ/WMTS zoom levels.
 
     Always returns metres/pixel regardless of the CRS; layers convert to CRS
-    units on the fly when needed.
+    units on the fly when needed. The span is the larger of the width and the
+    height of the emprise (height converted to longitude-equivalent degrees at
+    the central latitude): an elongated bbox is therefore sampled at the
+    resolution of its *larger* dimension, so a narrow, tall AOI does not get an
+    absurdly fine — and huge — raster.
+
+    This is a convenience heuristic, not a precision guarantee: pass an
+    explicit ``resolution=`` for scientific or production use.
     """
     import math
     lon_min, lat_min, lon_max, lat_max = bbox
     dlon = max(lon_max - lon_min, 1e-9)
+    dlat = max(lat_max - lat_min, 1e-9)
     lat_c = (lat_min + lat_max) / 2
-    z = math.log2(720.0 / dlon)
+    cos_c = math.cos(math.radians(lat_c))
+    span = max(dlon, dlat * cos_c)
+    z = math.log2(720.0 / max(span, 1e-9))
     z = max(0.0, min(z, 24.0))
-    return 156543.034 * math.cos(math.radians(lat_c)) / (2.0 ** z)
+    return 156543.034 * cos_c / (2.0 ** z)
 
 
 @dataclass
@@ -45,7 +69,9 @@ class GeoRequest:
             ``"fid"``, ``"uid"`` or ``"identifiant"`` populate ``polygon_id``
             in the results.
         crs: Target CRS of the result (default ``"EPSG:3857"``).
-        resolution: Resolution in metres/pixel, regardless of the CRS.
+        resolution: Resolution in metres/pixel, regardless of the CRS. When
+            omitted, a value is derived from the bbox (see
+            ``resolution_auto``) — convenient, but not a precision guarantee.
         datetime: ISO time window, e.g. ``"2024-01-01/2024-12-31"``.
             If ``None`` and ``aoi_gdf`` has a single row with a ``"datetime"``
             column, that value is used. In multi-polygon mode each sub-request
@@ -85,6 +111,10 @@ class GeoRequest:
     zoom: int | None = None
     on_progress: Any = None
     explicit: frozenset[str] | None = None
+    #: True when ``resolution`` was derived from the bbox instead of being
+    #: passed explicitly (recomputed by ``__post_init__``, so
+    #: ``dataclasses.replace`` keeps it consistent). Not part of the cache key.
+    resolution_auto: bool = field(default=False, init=False)
 
     #: Fields a layer may pin through ``defaultRequest`` (see BaseLayer).
     _DEFAULTABLE_FIELDS = (
@@ -109,8 +139,17 @@ class GeoRequest:
             self.bbox = tuple(self.aoi_gdf.to_crs("EPSG:4326").total_bounds.tolist())
         elif self.bbox is None:
             raise ValueError("Provide either bbox or aoi_gdf")
+        # Normalise to floats so an explicit bbox=(0, 0, 1, 1) and one derived
+        # from total_bounds hash identically in the cache key.
+        self.bbox = tuple(float(v) for v in self.bbox)
+        self.resolution_auto = self.resolution is None
         if self.resolution is None:
             self.resolution = _resolution_from_bbox(self.bbox, self.crs)
+            log.info(
+                f"resolution not set — auto-derived from bbox {tuple(self.bbox)}: "
+                f"{self.resolution:.2f} m/px (pass resolution= explicitly for "
+                f"reproducible output)"
+            )
         if self.datetime is None:
             if self.aoi_gdf is not None and "datetime" in self.aoi_gdf.columns:
                 if len(self.aoi_gdf) == 1:
@@ -148,9 +187,38 @@ class GeoRequest:
     def shapely_box(self):
         return box(*self.bbox)
 
+    @property
+    def aoi_hash(self) -> str | None:
+        """Stable hash of the AOI geometry (EPSG:4326, ~0.1 m precision), or
+        None when no ``aoi_gdf`` is set.
+
+        Entered in the cache key only for layers that declare ``"aoi"`` in
+        their ``cache_fields`` (see :meth:`cache_key`): those filter with the
+        AOI geometry itself (OSM, STAC, plugins), so two different polygons
+        sharing the same bbox must NOT share a cache entry. Layers that only
+        send a bbox are clipped *after* the cache write, so their entries are
+        legitimately shared between masks.
+        """
+        if self.aoi_gdf is None:
+            return None
+        cached = self.__dict__.get("_aoi_hash")
+        if cached is not None:
+            return cached
+        import shapely
+        geom = self.aoi_gdf.to_crs("EPSG:4326").union_all()
+        # Snap to a ~0.1 m grid so the hash is stable across CRS round-trips,
+        # and normalise so the ring start vertex / orientation cannot change
+        # the WKB bytes of an identical geometry.
+        geom = shapely.normalize(shapely.set_precision(geom, grid_size=1e-6))
+        blob = shapely.to_wkb(geom)
+        value = hashlib.sha256(blob).hexdigest()[:12]
+        self.__dict__["_aoi_hash"] = value
+        return value
+
     def explore(self, **kwargs):
         """Show the AOI and bbox on an interactive map (geopandas .explore())."""
         import geopandas as gpd
+
         from .viz import _new_folium_map
 
         meta = {
@@ -193,10 +261,15 @@ class GeoRequest:
         ``fields`` restricts which request parameters enter the key (see
         ``BaseLayer.cache_fields``): a WFS layer does not depend on
         ``datetime``/``bands``, so changing them must not duplicate cache
-        entries. ``None`` keeps every parameter (legacy behaviour).
+        entries. ``None`` keeps every parameter, **including** the AOI hash.
+
+        The AOI geometry hash (``"aoi"``, see :attr:`aoi_hash`) only enters the
+        key when the layer declares it in ``cache_fields``: layers that filter
+        server-side with the geometry produce different results for different
+        polygons sharing a bbox, while layers that only send a bbox are clipped
+        after the cache write and should share one entry between masks.
         """
-        payload = {
-            "layer": layer_id,
+        params = {
             "bbox": self.bbox,
             "crs": self.crs,
             "resolution": self.resolution,
@@ -208,5 +281,8 @@ class GeoRequest:
             "zoom": self.zoom,
         }
         if fields is not None:
-            payload = {"layer": layer_id, **{k: v for k, v in payload.items() if k in fields}}
-        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
+            params = {k: v for k, v in params.items() if k in fields}
+        if (fields is None or AOI_FIELD in fields) and self.aoi_hash is not None:
+            params[AOI_FIELD] = self.aoi_hash
+        payload = {"v": _CACHE_KEY_VERSION, "layer": layer_id, **params}
+        return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:16]

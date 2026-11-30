@@ -107,18 +107,14 @@ async def _probe_all(sources: list[Source], concurrency: int, timeout: int) -> N
 
 
 def _run_async(coro):
-    """Run ``coro`` to completion, even inside an already-running loop (e.g. Jupyter)."""
-    try:
-        asyncio.get_running_loop()
-        import nest_asyncio
-        nest_asyncio.apply()
-        return asyncio.get_event_loop().run_until_complete(coro)
-    except ImportError:
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            return pool.submit(asyncio.run, coro).result()
-    except RuntimeError:
-        return asyncio.run(coro)
+    """Run ``coro`` to completion, even inside an already-running loop (e.g. Jupyter).
+
+    Delegates to :func:`geodatacatalog.asyncutil.run_sync`, which picks the
+    right strategy per environment (plain asyncio.run, nest_asyncio when a
+    loop is already running, dedicated thread as a last resort).
+    """
+    from ..asyncutil import run_sync
+    return run_sync(coro)
 
 
 def check_sources(sources: list[Source], concurrency: int = 10,

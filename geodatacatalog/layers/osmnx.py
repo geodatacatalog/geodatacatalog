@@ -7,13 +7,16 @@ import geopandas as gpd
 from shapely.geometry import box
 
 from ..base import BaseLayer, LayerKind
-from ..request import GeoRequest
+from ..request import AOI_FIELD, GeoRequest
 
 log = logging.getLogger(__name__)
 
 
 class OSMNXLayer(BaseLayer):
     kind = LayerKind.VECTOR
+    #: The query is built from the AOI *geometry* (Overpass polygon), not just
+    #: its bbox: two masks sharing a bbox must not share a cache entry.
+    cache_fields = BaseLayer.cache_fields | {AOI_FIELD}
 
     def __init__(self, layer_id, url="https://nominatim.openstreetmap.org/search",
                  network_type="drive", tags: dict | None = None, **kwargs):

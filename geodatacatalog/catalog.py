@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import difflib
 import logging
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import diskcache
@@ -12,7 +11,8 @@ import pandas as pd
 import xarray as xr
 
 from . import progress as _progress
-from .base import BaseLayer, LayerKind
+from .asyncutil import REQUEST_ID, install_request_id_filter, new_request_id, run_sync
+from .base import BaseLayer, LayerError, LayerKind, classify_exception
 from .request import GeoRequest
 from .results import CatalogResults, _clip_to_aoi, _make_sub_request
 from .settings import Settings
@@ -133,6 +133,22 @@ class GeoDataCatalog:
         parallel_requests: bool | int = True,
         no_cache: bool = False,
     ) -> "CatalogResults":
+        """Synchronous wrapper around :meth:`fetch_async` — safe to call from a
+        plain script, from Jupyter, or from code that already runs an event loop
+        (see :func:`geodatacatalog.asyncutil.run_sync`).
+
+        Prefer ``await catalog.fetch_async(...)`` from async code.
+        """
+        return run_sync(self.fetch_async(
+            request, layers=layers, parallel_requests=parallel_requests, no_cache=no_cache))
+
+    async def fetch_async(
+        self,
+        request: GeoRequest,
+        layers: list[str] | None = None,
+        parallel_requests: bool | int = True,
+        no_cache: bool = False,
+    ) -> "CatalogResults":
         """Download the requested layers and clip them to the AOI if provided.
 
         If ``request.aoi_gdf`` contains several polygons, one sub-fetch per
@@ -146,10 +162,29 @@ class GeoDataCatalog:
                 An int limits the number of concurrent polygons (semaphore).
             no_cache: Bypass the disk cache entirely (no reads, no writes).
 
-        The returned ``CatalogResults.errors`` maps ``layer_id → message`` for
-        failed layers; in multi-polygon mode it maps
-        ``polygon_id → {layer_id → message}``.
+        The returned ``CatalogResults`` carries:
+
+        - ``errors``: ``{layer_id → LayerError}`` for failed layers, or
+          ``{polygon_id → {layer_id → LayerError}}`` in multi-polygon mode.
+          ``LayerError.status`` tells apart EMPTY / NETWORK / TIMEOUT / PARSE /
+          CONFIG / INVALID, so "no data" is never confused with "source down".
+        - ``statuses``: same shape, ``{layer_id → LayerStatus}`` for every
+          layer, including successful and empty ones.
+        - ``request_id``: short id shared by every log line of this fetch.
         """
+        request_id = new_request_id()
+        install_request_id_filter()
+        token = REQUEST_ID.set(request_id)
+        try:
+            return await self._fetch(request, layers=layers,
+                                     parallel_requests=parallel_requests,
+                                     no_cache=no_cache, request_id=request_id)
+        finally:
+            REQUEST_ID.reset(token)
+
+    async def _fetch(self, request: GeoRequest, layers: list[str] | None,
+                     parallel_requests: bool | int, no_cache: bool,
+                     request_id: str) -> "CatalogResults":
         requested = list(self.layers.keys()) if layers is None else layers
         # Accept provider identifiers too (WFS typename, STAC collection, …) and
         # fail early with close matches instead of silently skipping the layer.
@@ -166,13 +201,15 @@ class GeoDataCatalog:
                 )
                 for idx, row in aoi_4326.iterrows()
             ]
-            # {polygon_id: {layer_id: message}} — per-polygon failures must not
-            # stay silent (a failed polygon currently degrades to None values).
+            # {polygon_id: {layer_id: LayerError}} — per-polygon failures must not
+            # stay silent (a failed polygon degrades to None values, but the
+            # typed error records why, per layer).
             errors_per_poly: dict = {}
-            all_raw_list = self._run_async(
-                self._fetch_all_polygons(sub_requests, target, parallel=parallel_requests,
-                                         cache=cache, errors_per_poly=errors_per_poly)
-            )
+            statuses_per_poly: dict = {}
+            all_raw_list = await self._fetch_all_polygons(
+                sub_requests, target, parallel=parallel_requests,
+                cache=cache, errors_per_poly=errors_per_poly,
+                statuses_per_poly=statuses_per_poly, request_id=request_id)
             poly_results = []
             for raw, sub_req in zip(all_raw_list, sub_requests):
                 pid = sub_req.polygon_id
@@ -188,32 +225,33 @@ class GeoDataCatalog:
                 poly_results.append(CatalogResults(raw, self, sub_req))
             results = CatalogResults(poly_results, self, request)
             results.errors = errors_per_poly
+            results.statuses = statuses_per_poly
+            results.request_id = request_id
             return results
         else:
             errors: dict = {}
-            raw = self._run_async(self._fetch_all(request, target, parallel=parallel_requests,
-                                                  cache=cache, errors=errors))
+            statuses: dict = {}
+            raw = await self._fetch_all(request, target, parallel=parallel_requests,
+                                        cache=cache, errors=errors, statuses=statuses,
+                                        request_id=request_id)
         results = CatalogResults(raw, self, request)
-        results.errors = errors  # {layer_id: message} for layers whose fetch raised
+        results.errors = errors      # {layer_id: LayerError} for layers whose fetch raised
+        results.statuses = statuses  # {layer_id: LayerStatus} for every layer
+        results.request_id = request_id
         return results
 
     def _run_async(self, coro):
-        try:
-            asyncio.get_running_loop()
-            import nest_asyncio
-            nest_asyncio.apply()
-            return asyncio.get_event_loop().run_until_complete(coro)
-        except ImportError:
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                return pool.submit(asyncio.run, coro).result()
-        except RuntimeError:
-            return asyncio.run(coro)
+        """Run ``coro`` from sync code in any environment (kept for backwards
+        compatibility — see :func:`geodatacatalog.asyncutil.run_sync`)."""
+        return run_sync(coro)
 
     async def _fetch_all_polygons(self, sub_requests: list, layer_ids: list[str], parallel: bool | int = True,
-                                  cache=None, errors_per_poly: dict | None = None) -> dict:
+                                  cache=None, errors_per_poly: dict | None = None,
+                                  statuses_per_poly: dict | None = None,
+                                  request_id: str | None = None) -> dict:
         n = len(sub_requests)
-        log.info(f"Fetching {n} polygons × {len(layer_ids)} layers")
-        polygon_ids = [r.polygon_id for r in sub_requests]
+        rid = request_id or new_request_id()
+        log.info(f"[req {rid}] Fetching {n} polygons × {len(layer_ids)} layers")
         if cache is None:
             cache = self.cache
 
@@ -223,6 +261,9 @@ class GeoDataCatalog:
             # One error dict per polygon, so layer failures are attributable.
             return errors_per_poly.setdefault(req.polygon_id, {}) if errors_per_poly is not None else None
 
+        def _statuses_for(req):
+            return statuses_per_poly.setdefault(req.polygon_id, {}) if statuses_per_poly is not None else None
+
         if parallel:
             sem = asyncio.Semaphore(parallel if isinstance(parallel, int) else 3)
 
@@ -230,9 +271,10 @@ class GeoDataCatalog:
                 nonlocal counter
                 async with sem:
                     result = await self._fetch_all(req, layer_ids, parallel=True, cache=cache,
-                                                   errors=_errors_for(req))
+                                                   errors=_errors_for(req), statuses=_statuses_for(req),
+                                                   request_id=rid)
                 counter += 1
-                log.info(f"Polygon {counter}/{n} OK")
+                log.info(f"[req {rid}] Polygon {counter}/{n} OK")
                 return result
 
             all_raw = await asyncio.gather(
@@ -244,17 +286,31 @@ class GeoDataCatalog:
             for req in sub_requests:
                 try:
                     r = await self._fetch_all(req, layer_ids, parallel=False, cache=cache,
-                                              errors=_errors_for(req))
+                                              errors=_errors_for(req), statuses=_statuses_for(req),
+                                              request_id=rid)
                     all_raw.append(r)
                     counter += 1
-                    log.info(f"Polygon {counter}/{n} OK")
+                    log.info(f"[req {rid}] Polygon {counter}/{n} OK")
                 except Exception as e:
                     all_raw.append(e)
 
         results = []
         for i, r in enumerate(all_raw):
             if isinstance(r, Exception):
-                log.warning(f"Polygon {i + 1}/{n} failed: {r}")
+                pid = sub_requests[i].polygon_id
+                status = classify_exception(r)
+                log.warning(f"[req {rid}] Polygon {i + 1}/{n} ({pid}) failed: "
+                            f"{type(r).__name__}: {r} → {status.value}")
+                if errors_per_poly is not None:
+                    per_layer = errors_per_poly.setdefault(pid, {})
+                    for lid in layer_ids:
+                        per_layer[lid] = LayerError(
+                            status, f"{type(r).__name__}: {r}", layer_id=lid,
+                            polygon_id=pid, request_id=rid, exception=type(r).__name__)
+                if statuses_per_poly is not None:
+                    per_status = statuses_per_poly.setdefault(pid, {})
+                    for lid in layer_ids:
+                        per_status[lid] = status
                 results.append({lid: None for lid in layer_ids})
             else:
                 results.append(r)
@@ -435,9 +491,11 @@ class GeoDataCatalog:
     # --- Internals --------------------------------------------------------
 
     async def _fetch_all(self, request: GeoRequest, layer_ids: list[str], parallel: bool | int = True,
-                         cache=None, errors: dict | None = None) -> dict:
+                         cache=None, errors: dict | None = None, statuses: dict | None = None,
+                         request_id: str | None = None) -> dict:
         import aiohttp
 
+        rid = request_id or new_request_id()
         if cache is None:
             cache = self.cache
         connector = aiohttp.TCPConnector(limit=self.max_workers)
@@ -459,7 +517,7 @@ class GeoDataCatalog:
                 for lid in layer_ids if lid in self.layers
             }
             for lid, req_l in requests_by_layer.items():
-                log.info(f"[{lid}] fetch start — bbox={req_l.bbox} crs={req_l.crs}")
+                log.info(f"[req {rid}] [{lid}] fetch start — bbox={req_l.bbox} crs={req_l.crs}")
             tasks = {
                 lid: self.layers[lid].fetch_async(req_l, cache, session, parallel=parallel)
                 for lid, req_l in requests_by_layer.items()
@@ -479,12 +537,20 @@ class GeoDataCatalog:
             if isinstance(result, Exception):
                 import traceback as _tb
                 tb = "".join(_tb.format_exception(type(result), result, result.__traceback__))
-                log.error(f"[{layer_id}] Error: {result}\n{tb}")
+                err = LayerError(
+                    classify_exception(result), f"{type(result).__name__}: {result}",
+                    layer_id=layer_id, polygon_id=getattr(request, "polygon_id", None),
+                    request_id=rid, exception=type(result).__name__)
+                log.error(f"[req {rid}] [{layer_id}] Error ({err.status.value}): {result}\n{tb}")
                 if errors is not None:
-                    errors[layer_id] = f"{type(result).__name__}: {result}"
+                    errors[layer_id] = err
+                if statuses is not None:
+                    statuses[layer_id] = err.status
                 output[layer_id] = None
             else:
-                status = "cache" if result.cached else "downloaded"
+                if statuses is not None:
+                    statuses[layer_id] = result.status
+                origin = "cache" if result.cached else "downloaded"
                 if result.kind == LayerKind.VECTOR:
                     count = f"{len(result.data):,} features"
                 elif result.kind == LayerKind.STAC_ITEMS:
@@ -495,7 +561,8 @@ class GeoDataCatalog:
                         d = next(iter(d.data_vars.values()))
                     count = f"raster {' × '.join(str(s) for s in d.shape[-2:])}"
                 layer_type = type(self.layers[layer_id]).__name__.replace("Layer", "")
-                log.info(f"[{layer_id}] OK ({status}) [{layer_type}] — {count}")
+                log.info(f"[req {rid}] [{layer_id}] OK ({origin}, {result.status.value}) "
+                         f"[{layer_type}] — {count}")
                 self.layers[layer_id]._close_progress()
                 data = result.data
                 if request.aoi_gdf is not None:

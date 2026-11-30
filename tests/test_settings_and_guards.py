@@ -11,7 +11,8 @@ import requests
 import yaml
 
 from geodatacatalog import GeoRequest, load_catalog
-from geodatacatalog.base import BaseLayer, LayerKind, _redact_secrets, retry_on_network_error
+from geodatacatalog.base import (BaseLayer, LayerError, LayerKind, LayerStatus,
+                                 _redact_secrets, retry_on_network_error)
 from geodatacatalog.catalog import GeoDataCatalog
 from geodatacatalog.layers.stac import STACLayer
 from geodatacatalog.layers.wfs import WFSLayer
@@ -335,8 +336,12 @@ def test_multi_polygon_errors_are_collected(tmp_path):
     raw = cat._run_async(cat._fetch_all_polygons(
         reqs, ["stub__fail"], parallel=False, cache=cat.cache, errors_per_poly=errors_per_poly))
     assert set(errors_per_poly) == {"a", "b"}
-    assert "boom" in errors_per_poly["a"]["stub__fail"]
-    assert "boom" in errors_per_poly["b"]["stub__fail"]
+    for pid in ("a", "b"):
+        err = errors_per_poly[pid]["stub__fail"]
+        assert isinstance(err, LayerError)
+        assert err.status == LayerStatus.INVALID
+        assert err.polygon_id == pid
+        assert "boom" in err.message
     assert raw == [{"stub__fail": None}, {"stub__fail": None}]
 
 
