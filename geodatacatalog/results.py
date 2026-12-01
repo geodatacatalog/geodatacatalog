@@ -228,21 +228,28 @@ class CatalogResults:
         return CatalogResults(new_data, self._catalog, self._request)
 
     def download(self, layer_id: str | None = None, dest: str = ".",
-                bands: list | None = None) -> dict:
-        """Save the raw STAC asset file(s) to disk, instead of loading them via `load()`.
+                 bands: list | None = None, clip: bool = True) -> dict:
+        """Save STAC asset file(s) to disk, instead of loading them via `load()`.
 
-        For assets that `.load()` can't (or shouldn't) turn into an xr.Dataset — e.g.
-        a zipped/auth-gated format the raster loader can't open (NASA LP DAAC's
-        zipped .hgt) — this fetches the original file(s) as-is. Without ``layer_id``,
-        every layer still holding STAC items is downloaded, each into its own
-        ``dest/{layer_id}`` subfolder. Returns ``{layer_id: [Path, ...]}``.
+        Without ``layer_id``, every layer still holding STAC items is downloaded,
+        each into its own ``dest/{layer_id}`` subfolder. Returns
+        ``{layer_id: [Path, ...]}``.
+
+        By default (``clip=True``, with a bbox on the request), clip-able assets
+        are written as the AOI window: COGs as a clipped GeoTIFF and Zarr stores
+        as a local clipped ``.zarr`` are streamed block/chunk by chunk (only the
+        AOI tiles/chunks are fetched over range requests — memory stays bounded);
+        NetCDF as a clipped ``.nc``. With ``clip=False`` — or for formats that
+        can't be windowed (zipped/auth-gated archives like NASA LP DAAC's .hgt) —
+        the original file(s) are fetched as-is, streamed and never loaded whole
+        in RAM.
         """
         from .layers.stac import STACLayer
 
         if self._poly_list is not None:
             return {
                 getattr(cr._request, "polygon_id", i) if cr._request else i:
-                    cr.download(layer_id, str(Path(dest) / str(i)), bands)
+                    cr.download(layer_id, str(Path(dest) / str(i)), bands, clip=clip)
                 for i, cr in enumerate(self._poly_list)
             }
 
@@ -252,7 +259,7 @@ class CatalogResults:
                 raise KeyError(f"Layer '{lid}' absent du catalogue")
             if not isinstance(layer, STACLayer):
                 raise TypeError(f"'{lid}' n'est pas un STACLayer")
-            return layer.download(data, self._request, Path(dest) / lid, bands=bands)
+            return layer.download(data, self._request, Path(dest) / lid, bands=bands, clip=clip)
 
         out = {}
         if layer_id is not None:

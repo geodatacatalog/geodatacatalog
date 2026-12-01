@@ -592,6 +592,40 @@ def _netcdf_spatial_dims(ds) -> tuple[str, str]:
     return yname, xname
 
 
+def _window_grid(ds, bbox_4326, ctx: str, label: str, lon360: bool = False):
+    """Select the spatial window of a gridded xarray dataset covering ``bbox_4326``.
+
+    The bbox is EPSG:4326; it is reprojected into the dataset's CRS (read from its
+    CF grid-mapping variable) when that CRS is metric. With ``lon360``, a 0–360
+    longitude grid (ERA5-style) gets the AOI shifted to 0–360 instead. The
+    selection happens before any pixel is pulled, so remote Zarr/NetCDF reads
+    only fetch the chunks overlapping the AOI. Raises when the window is empty.
+    """
+    import pyproj
+
+    data_crs = _netcdf_crs(ds)
+    crs_obj = pyproj.CRS(data_crs)
+    yname, xname = _netcdf_spatial_dims(ds)
+    minx, miny, maxx, maxy = bbox_4326
+    if not crs_obj.is_geographic:
+        tr = pyproj.Transformer.from_crs("EPSG:4326", data_crs, always_xy=True)
+        xs, ys = tr.transform([minx, maxx, minx, maxx], [miny, miny, maxy, maxy])
+        minx, maxx, miny, maxy = min(xs), max(xs), min(ys), max(ys)
+    if lon360:
+        xvals = ds[xname].values
+        if xvals.max() > 180 and (minx < 0 or maxx < 0):
+            minx, maxx = minx % 360, maxx % 360
+    yvals = ds[yname].values
+    ascending = yvals[0] < yvals[-1]
+    yslice = slice(miny, maxy) if ascending else slice(maxy, miny)
+    out = ds.sel({yname: yslice, xname: slice(minx, maxx)})
+    if out.sizes.get(yname, 0) == 0 or out.sizes.get(xname, 0) == 0:
+        raise RuntimeError(
+            f"{ctx} no {label} data in this area — the AOI is outside the "
+            f"dataset's grid, or it has no values here. Try a larger AOI.")
+    return out
+
+
 @contextlib.contextmanager
 def _http_asset_stream(url: str, headers: dict):
     """A readable binary stream for a plain http(s) asset, following redirects.
@@ -938,19 +972,29 @@ class STACLayer(BaseLayer):
         self._report_progress(len(items), len(items), unit="item")
         return ds
 
-    def download(self, items, request: GeoRequest, dest, bands: list[str] | None = None) -> list[Path]:
-        """Save STAC asset file(s) to disk as-is, instead of loading them in memory.
+    def download(self, items, request: GeoRequest, dest, bands: list[str] | None = None,
+                 clip: bool = True) -> list[Path]:
+        """Save STAC asset file(s) to disk, instead of loading them in memory.
 
-        For assets that can't (or shouldn't) go through ``load``'s raster/xarray
-        path — e.g. NASA LP DAAC's zipped, auth-gated ``.hgt`` files, which are
-        neither COG nor openly readable — the caller often just wants the original
-        file. Band precedence mirrors ``load``: explicit ``bands`` → ``request.bands``
+        Band precedence mirrors ``load``: explicit ``bands`` → ``request.bands``
         → ``product.bands`` → every non-helper data asset. One file per (item, asset).
-
         ``bands`` accepts **either** provider asset keys (``"0_B01_WTR"``) **or**
         the pivot/common names from the product's ``bandMapping`` (``"wtr"``), so
         the same provider-agnostic name works through both ``load()`` and
         ``download()``. Both directions are resolved via ``band_mapping``.
+
+        By default (``clip=True``, with a ``request.bbox``), clip-able assets are
+        written as the **AOI window**, streamed straight to disk:
+        COGs as a clipped GeoTIFF read block by block (a COG is served by HTTP
+        range requests, so only the tiles covering the AOI are transferred),
+        Zarr stores as a local clipped ``.zarr`` written chunk by chunk (only the
+        AOI chunks are fetched), NetCDF as a clipped ``.nc`` (windowed read; the
+        window itself is materialised — memory bounded by the AOI, not the file).
+        Memory stays bounded by one block/chunk for COG/Zarr. Assets that can't
+        be windowed this way (HDF granules, archives, …) — or when ``clip=False``
+        — fall back to the raw byte download (the provider's exact file, streamed
+        and never loaded whole in RAM; e.g. NASA LP DAAC's zipped, auth-gated
+        ``.hgt`` files).
         """
         import shutil
         from urllib.parse import urlsplit
@@ -977,17 +1021,201 @@ class STACLayer(BaseLayer):
                 raise RuntimeError(f"[{self.layer_id}] no data asset to download on item {item.id}")
             for key in keys:
                 asset = assets[key]
-                suffix = Path(urlsplit(asset.href).path).suffix
-                out = dest / f"{item.id}_{key}{suffix}"
-                log.debug(f"[{self.layer_id}] downloading {asset.href} → {out}")
-                with self._open_asset_stream(asset) as src, open(out, "wb") as dst:
-                    shutil.copyfileobj(src, dst)
+                out = None
+                if clip and request.bbox is not None:
+                    out = self._clip_asset(item, key, asset, request, dest)
+                if out is None:  # raw bytes, streamed — never loaded in RAM
+                    suffix = Path(urlsplit(asset.href).path).suffix
+                    out = dest / f"{item.id}_{key}{suffix}"
+                    log.debug(f"[{self.layer_id}] downloading {asset.href} → {out}")
+                    with self._open_asset_stream(asset) as src, open(out, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
                 paths.append(out)
                 done += 1
                 self._report_progress(done)  # total unknown upfront: absolute counter + rate
         self._close_progress(len(paths))
         log.info(f"[{self.layer_id}] downloaded {len(paths)} file(s) → {dest}")
         return paths
+
+    def _clip_asset(self, item, key, asset, request: GeoRequest, dest: Path) -> Path | None:
+        """Write one asset's AOI window to ``dest``; ``None`` → raw-download fallback."""
+        from urllib.parse import urlsplit
+
+        mt = _asset_mt(asset)
+        ext = _asset_ext(asset)
+        scheme = urlsplit(asset.href).scheme.lower()
+        if _is_zarr_asset(asset) or ext == ".zarr":
+            return self._download_zarr_window(item, key, asset, request, dest)
+        if _NONGEOREF_MEDIA.get(mt) == "NetCDF" or ext in (".nc", ".nc4", ".cdf"):
+            if scheme in ("http", "https", "", "file"):
+                return self._download_netcdf_window(item, key, asset, request, dest)
+            return None
+        if "tiff" in mt or ext in (".tif", ".tiff"):
+            if scheme in ("", "file", "s3", "http", "https"):
+                return self._download_cog_window(item, asset, request,
+                                                 dest / f"{item.id}_{key}.tif")
+            return None
+        return None  # HDF granules, archives, parquet… → raw download
+
+    def _download_cog_window(self, item, asset, request: GeoRequest, out: Path) -> Path:
+        """Clip a COG asset to the request bbox and write it as a local GeoTIFF.
+
+        The source is opened through GDAL (``/vsicurl/`` / ``/vsis3/`` for remote
+        hrefs, with the layer's auth contexts) and read **block by block** over the
+        AOI window only: a COG answers HTTP range requests, so just the tiles
+        covering the AOI are transferred and memory stays bounded by one output
+        block — the granule is never loaded whole. The output keeps the source's
+        native CRS and resolution (``request.resolution`` is a load-time knob).
+        """
+        import math
+        from urllib.parse import urlsplit
+
+        import pyproj
+        import rasterio
+        from rasterio.windows import Window, from_bounds
+
+        href = asset.href
+        scheme = urlsplit(href).scheme.lower()
+        if scheme in ("", "file"):
+            gdal_path = urlsplit(href).path if scheme == "file" else href
+        elif scheme == "s3":
+            parts = urlsplit(href)
+            gdal_path = f"/vsis3/{parts.netloc}/{parts.path.lstrip('/')}"
+        else:  # http(s) — signed when the endpoint needs it (Planetary Computer)
+            signer = self._asset_signer()
+            gdal_path = f"/vsicurl/{signer(href) if signer else href}"
+
+        out = Path(out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        part = out.with_name(out.name + ".part")
+        with _s3_auth_context(self.auth.aws_config, self.auth.no_sign_request), \
+                _gdal_headers(self.auth.headers), \
+                rasterio.open(gdal_path) as src:
+            crs = src.crs
+            if crs is None:
+                epsg = (getattr(item, "properties", {}) or {}).get("proj:epsg")
+                if epsg:
+                    crs = rasterio.crs.CRS.from_epsg(int(epsg))
+            if crs is None:
+                raise RuntimeError(
+                    f"[{self.layer_id}] {href} has no CRS — cannot clip to the AOI")
+            tr = pyproj.Transformer.from_crs("EPSG:4326", crs.to_string(), always_xy=True)
+            minx, miny, maxx, maxy = request.bbox
+            xs, ys = tr.transform([minx, maxx, minx, maxx], [miny, miny, maxy, maxy])
+            w = from_bounds(min(xs), min(ys), max(xs), max(ys), transform=src.transform)
+            # round outward so the window covers the whole AOI
+            col_off, row_off = math.floor(w.col_off), math.floor(w.row_off)
+            width = math.ceil(w.col_off + w.width) - col_off
+            height = math.ceil(w.row_off + w.height) - row_off
+            try:
+                win = Window(col_off, row_off, width, height).intersection(
+                    Window(0, 0, src.width, src.height))
+            except rasterio.errors.WindowError:
+                win = Window(0, 0, 0, 0)
+            if win.width <= 0 or win.height <= 0:
+                raise RuntimeError(
+                    f"[{self.layer_id}] the AOI does not overlap item {item.id} ({href})")
+            profile = {"driver": "GTiff", "width": int(win.width), "height": int(win.height),
+                       "count": src.count, "dtype": src.dtypes[0], "crs": src.crs,
+                       "transform": src.window_transform(win), "nodata": src.nodata,
+                       "tiled": True, "compress": "deflate", "BIGTIFF": "IF_SAFER"}
+            log.info(f"[{self.layer_id}] clipping {item.id} '{href}' to the AOI → {out} "
+                     f"({int(win.width)}x{int(win.height)} px, native CRS/resolution)")
+            with rasterio.open(part, "w", **profile) as dst:
+                for _, bw in dst.block_windows(1):
+                    sw = Window(win.col_off + bw.col_off, win.row_off + bw.row_off,
+                                bw.width, bw.height)
+                    dst.write(src.read(window=sw), window=bw)
+        part.replace(out)  # atomic: no half-written tif on error/interrupt
+        return out
+
+    def _download_zarr_window(self, item, key, asset, request: GeoRequest, dest: Path) -> Path:
+        """Clip a Zarr asset to the request bbox and write it as a local Zarr store.
+
+        The remote store is opened lazily with dask chunks (``chunks="auto"``):
+        the AOI window (and the datetime range, on a time-like dim) is selected
+        before any chunk is fetched, and ``to_zarr`` then streams the result chunk
+        by chunk — only the chunks overlapping the AOI are read over HTTP range
+        requests, and memory stays bounded by one chunk.
+        """
+        import xarray as xr
+
+        open_kwargs = (getattr(asset, "extra_fields", {}) or {}).get("xarray:open_kwargs", {})
+        storage_options = open_kwargs.get("storage_options") or {}
+        store = self._zarr_store(asset, storage_options)
+        out = dest / f"{item.id}_{key}.zarr"
+        log.info(f"[{self.layer_id}] clipping Zarr {item.id}/{key} to the AOI → {out}")
+        ds = xr.open_zarr(store, consolidated=open_kwargs.get("consolidated"), chunks="auto")
+        ds = _window_grid(ds, request.bbox, f"[{self.layer_id}]", "Zarr", lon360=True)
+        yname, xname = _netcdf_spatial_dims(ds)
+        # one variable per asset (era5-pds style), or the requested bands — same
+        # precedence as the load path
+        keep = [v for v in ds.data_vars if yname in ds[v].dims and xname in ds[v].dims]
+        wanted = [v for v in keep if v == key or v in set(request.bands or [])]
+        if wanted:
+            ds = ds[wanted]
+        ds = self._window_extra_dims(ds, yname, xname, request)
+        ds.to_zarr(out, mode="w")  # dask-backed → written chunk by chunk
+        return out
+
+    def _download_netcdf_window(self, item, key, asset, request: GeoRequest, dest: Path) -> Path:
+        """Clip a NetCDF asset to the request bbox and write it as a local ``.nc``.
+
+        Windowed remote read via fsspec + h5netcdf (HDF5 range requests): only the
+        AOI window is pulled. The window is then materialised to write the file —
+        memory bounded by the AOI size, not by the (routinely global, multi-GB)
+        source file.
+        """
+        from urllib.parse import urlsplit
+
+        import fsspec
+        import xarray as xr
+
+        href = asset.href
+        if urlsplit(href).scheme.lower() in ("", "file"):
+            href = urlsplit(href).path if urlsplit(href).scheme == "file" else href
+        else:
+            signer = self._asset_signer()
+            if signer is not None:
+                href = signer(href)
+        out = dest / f"{item.id}_{key}.nc"
+        log.info(f"[{self.layer_id}] clipping NetCDF {item.id}/{key} to the AOI → {out}")
+        f = fsspec.open(href).open()
+        try:
+            ds = xr.open_dataset(f, engine="h5netcdf", chunks="auto")
+            ds = _window_grid(ds, request.bbox, f"[{self.layer_id}]", "NetCDF")
+            yname, xname = _netcdf_spatial_dims(ds)
+            keep = [v for v in ds.data_vars if yname in ds[v].dims and xname in ds[v].dims]
+            wanted = [v for v in keep if v in set(request.bands or [])]
+            if wanted:
+                ds = ds[wanted]
+            ds = self._window_extra_dims(ds, yname, xname, request)
+            ds.to_netcdf(out)
+        finally:
+            f.close()
+        return out
+
+    def _window_extra_dims(self, ds, yname, xname, request):
+        """Window/reduce every non-spatial dim of a clipped dataset.
+
+        A time-like dim (datetime64 coord, e.g. ERA5's hourly ``time``) is
+        windowed to the requested datetime range; other extra dims (forecast
+        horizon, bounds…) reduce to their most recent slice — same rule as the
+        ``_load_zarr`` path.
+        """
+        start_dt, end_dt = _datetime_slice_bounds(getattr(request, "datetime", None))
+        for dim in [d for d in ds.dims if d not in (yname, xname)]:
+            coord = ds.coords.get(dim)
+            is_time = coord is not None and str(coord.dtype).startswith("datetime64")
+            if is_time and (start_dt or end_dt):
+                windowed = ds.sel({dim: slice(start_dt, end_dt)})
+                if windowed.sizes.get(dim, 0) > 0:
+                    ds = windowed
+                    continue
+                log.info(f"[{self.layer_id}] requested datetime range outside this "
+                         f"cube's {dim!r} — keeping its most recent slice instead")
+            ds = ds.isel({dim: -1}, drop=True) if ds.sizes[dim] > 1 else ds.squeeze(dim, drop=True)
+        return ds
 
     def _resolve_asset_key(self, name: str, assets: dict) -> str | None:
         """Resolve a band ``name`` to an asset key of ``assets``.
@@ -1018,6 +1246,9 @@ class STACLayer(BaseLayer):
 
         href = asset.href
         scheme = urlsplit(href).scheme.lower()
+        if scheme in ("", "file"):  # local path (tests, file:// catalogs)
+            path = urlsplit(href).path if scheme == "file" else href
+            return open(path, "rb")
         if scheme in ("abfs", "abfss", "az"):
             so = (getattr(asset, "extra_fields", {}) or {}).get("xarray:open_kwargs", {})
             account = (so.get("storage_options") or {}).get("account_name")

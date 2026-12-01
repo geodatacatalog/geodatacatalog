@@ -274,8 +274,12 @@ ds  = res.sel("my_provider__my_product").load(bands=["<pivot>"])   # pivot, not 
 - `load(bands=[...])` resolves pivots via `eo:common_name` (odc-stac).
 - `layer.download(bands=[...])` also accepts **either** the pivot name **or** the
   raw asset key (it resolves through `bandMapping`). Prefer `.sel(layer).load(bands=[...])`
-  + xarray over `layer.download()` unless you really need the raw file on disk
-  (download != load: download keeps the provider's exact bytes, no reprojection/mosaic).
+  + xarray over `layer.download()` unless you really need files on disk without a RAM load.
+  `download()` clips to the request AOI **by default** (`clip=True`): COG → clipped GeoTIFF,
+  Zarr → local clipped `.zarr` (block/chunk-wise, so only the AOI tiles/chunks are fetched
+  and memory stays bounded), NetCDF → clipped `.nc`. `clip=False` fetches the provider's
+  exact raw bytes, streamed (no reprojection/mosaic) — also the fallback for non-clip-able
+  formats (zipped/auth-gated archives…).
 
 **`legend` = pixel value -> category label**, attached to `da.attrs["legend"]` so
 you never re-declare classes in code:

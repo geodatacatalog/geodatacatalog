@@ -91,6 +91,15 @@ sel = results.sel("<stac_layer_id>")    # items: date, cloud %, coverage %
     .filter(coverage=100)                    # full-AOI coverage only
     .first()                                 # keep the best item
     .load(bands=["red", "green", "blue"]))   # odc-stac -> xr.Dataset, clipped to AOI
+
+# …or write the data to disk WITHOUT loading it in RAM — by default the AOI window only:
+results.download("<stac_layer_id>", dest="output/", bands=["red"])
+#   clip=True (default): COG -> clipped GeoTIFF (block-wise read: only the AOI tiles are
+#   fetched via HTTP range requests), Zarr -> local clipped .zarr (chunk-wise: only the AOI
+#   chunks), NetCDF -> clipped .nc; memory stays bounded by one block/chunk — the
+#   granule/cube is never loaded whole.
+results.download("<stac_layer_id>", dest="output/", clip=False)  # raw asset bytes, streamed
+#   (also the fallback for non-clip-able formats: zipped/auth-gated archives…).
 ```
 
 STAC config knobs (per product in `catalog.yml`): `cloudCover` (metadata), `cloudCoverAoi`
